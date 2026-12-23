@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.45 "Segoe UI", Arial, sans-serif; background: #f4f5f7; color: #1d2228; }
+  header { position: sticky; top: 0; background: #fff; border-bottom: 1px solid #dde0e5; padding: 12px; }
+  .name { font-weight: 600; word-break: break-word; }
+  .status { margin: 8px 0; padding: 8px 10px; border-radius: 6px; font-weight: 600; }
+  .good { background: #e3f6e6; color: #17692a; }
+  .bad { background: #fdeaea; color: #a31b1b; }
+  .note { margin: 8px 0 0; padding: 7px 10px; border-radius: 6px; background: #fff6d6; }
+  .msg { margin: 8px 0 0; color: #35506f; }
+  button { font: inherit; border: 1px solid #c3c8cf; background: #fff; border-radius: 5px; padding: 5px 11px; cursor: pointer; }
+  button:hover { background: #eef1f5; }
+  button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  button.primary:hover { background: #195cc4; }
+  .bar button { margin-right: 4px; }
+  main { padding: 10px 12px 20px; }
+  .card { background: #fff; border: 1px solid #dde0e5; border-left-width: 6px; border-radius: 6px; margin-bottom: 10px; padding: 10px; }
+  .title { display: flex; align-items: center; font-weight: 600; }
+  .title span { flex: 1; }
+  .count { border-radius: 10px; color: #fff; font-size: 12px; padding: 0 8px; margin-left: 6px; }
+  dl { margin: 6px 0 8px; }
+  dt { font-size: 11px; font-weight: 600; color: #6a727c; text-transform: uppercase; margin-top: 5px; }
+  dd { margin: 0; }
+  .items { display: flex; flex-wrap: wrap; margin: 4px 0 8px; }
+  .items button { margin: 0 4px 4px 0; padding: 1px 8px; }
+  .items button.on { background: #1d2228; color: #fff; }
+  .actions button { margin-right: 4px; }
+  label { font-weight: normal; font-size: 12px; color: #6a727c; cursor: pointer; margin-left: 8px; }
+  .empty { padding: 20px 6px; color: #6a727c; text-align: center; }
+  .row { background: #fff; border: 1px solid #dde0e5; border-radius: 6px; margin-bottom: 8px; padding: 8px 10px; }
+  .row.solid { background: #e3f6e6; }
+  .row .name { margin-bottom: 3px; }
+  .sub { color: #6a727c; font-size: 12px; }
+  .problem { display: inline-block; margin: 0 10px 3px 0; font-size: 12px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 5px; margin-right: 4px; }
+  .row .actions { margin-top: 5px; }
+</style>
+</head>
+<body>
+<header id="head"></header>
+<main id="list"></main>
+<script>
+var selected = 0;
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+  });
+}
+function rgb(c) { return 'rgb(' + c.join(',') + ')'; }
+function btn(label, action, arg, cls) {
+  return '<button class="' + (cls || '') + '" data-action="' + action + '" data-arg="' + (arg === undefined ? '' : arg) + '">' + label + '</button>';
+}
+
+function renderModel(s, head, list, message) {
+  var bad = 0, fixed = 0, pending = 0;
+  s.rows.forEach(function (r) {
+    if (r.status === 'solid') fixed++;
+    // a suspect counts only once a real problem is found in it
+    else if (r.status !== 'gone' && !r.suspect) bad++;
+    if (r.status === 'pending') pending++;
+  });
+  var status = bad
+    ? '<div class="status bad">&#10008; ' + bad + ' of ' + s.checked + ' objects need repair</div>'
+    : '<div class="status good">&#10004; All ' + s.checked + ' objects are solid</div>';
+  var notes = [];
+  if (pending) notes.push('Looking for problems&hellip; ' + pending + ' to go.');
+  if (fixed) notes.push(fixed + ' fixed.');
+  if (s.lineOnly) notes.push(s.lineOnly + ' line-only object(s) skipped.');
+
+  head.innerHTML = '<div class="name">Whole model</div>' + status +
+    '<div class="bar">' + btn('Scan again', 'scan', '', 'primary') +
+    btn('Check selection', 'inspect') + btn('Undo', 'undo') + '</div>' +
+    '<div class="bar" style="margin-top:6px">' + btn('Clean model', 'cleanMode') + '</div>' +
+    (notes.length ? '<div class="sub" style="margin-top:6px">' + notes.join(' ') + '</div>' : '') + message;
+
+  list.innerHTML = s.rows.map(function (r) {
+    if (r.status === 'gone' || r.status === 'fine' || (r.status === 'pending' && r.suspect)) return '';
+    var detail;
+    if (r.status === 'solid') detail = '&#10004; Solid';
+    else if (r.status === 'pending') detail = '<span class="sub">Checking&hellip;</span>';
+    else if (r.status === 'large') detail = '<span class="sub">Very detailed object. Press Show to check it.</span>';
+    else if (r.status === 'failed') detail = '<span class="sub">This object could not be checked. The others are not affected.</span>';
+    else detail = r.problems.map(function (p) {
+      return '<span class="problem"><i class="dot" style="background:' + rgb(p.color) + '"></i>' + p.count + ' &times; ' + esc(p.title) + '</span>';
+    }).join('');
+    return '<div class="row ' + r.status + '"><div class="name">' + esc(r.name) +
+      (r.copies > 1 ? ' <span class="sub">(' + r.copies + ' copies)</span>' : '') + '</div>' + detail +
+      '<div class="actions">' + btn('Show', 'showRow', r.id) +
+      (r.status === 'bad' ? ' ' + btn('Fix', 'fixRow', r.id, 'primary') : '') + '</div></div>';
+  }).join('') || '<div class="empty">Nothing to repair.</div>';
+}
+
+function renderClean(s, head, list, message) {
+  var total = 0;
+  s.items.forEach(function (i) { if (i.checked) total += i.count; });
+  function scope(value, label) {
+    return btn(label, 'cleanScope', value, s.scope === value ? 'primary' : '');
+  }
+  head.innerHTML = '<div class="name">Clean model</div>' +
+    '<div class="bar" style="margin:8px 0">' + scope('model', 'Whole model') + scope('selection', 'Selection only') + '</div>' +
+    '<div class="bar">' + (total ? btn('Clean ticked', 'cleanRun', '', 'primary') : '') +
+    btn('Look again', 'cleanMode') + btn('Undo', 'undo') + '</div>' +
+    '<div class="bar" style="margin-top:6px">' + btn('Check selection', 'inspect') + btn('Check whole model', 'scan') + '</div>' +
+    '<div class="sub" style="margin-top:6px">Ticked items are highlighted in the model. Nothing changes until you press Clean.</div>' + message;
+
+  list.innerHTML = s.items.map(function (i) {
+    return '<div class="row" style="border-left:6px solid ' + rgb(i.color) + '">' +
+      '<div class="name"><label style="margin:0;font-size:13px;color:#1d2228"><input type="checkbox" data-action="cleanCheck" data-arg="' + i.key + '"' +
+      (i.checked ? ' checked' : '') + '> ' + esc(i.title) + '</label> ' +
+      '<em class="count" style="background:' + rgb(i.color) + ';font-style:normal">' + i.count + '</em></div>' +
+      '<div class="sub">' + esc(i.what) + '</div></div>';
+  }).join('');
+}
+
+function render(s) {
+  var head = document.getElementById('head');
+  var list = document.getElementById('list');
+  var message = s.message ? '<div class="msg">' + esc(s.message) + '</div>' : '';
+
+  if (s.view === 'clean') {
+    renderClean(s, head, list, message);
+    return;
+  }
+
+  if (s.view === 'model') {
+    renderModel(s, head, list, message);
+    return;
+  }
+
+  var back = s.hasList ? '<div class="bar" style="margin-bottom:8px">' + btn('&larr; Back to list', 'backToList') + '</div>' : '';
+
+  if (!s.target) {
+    head.innerHTML = back + '<div class="bar">' + btn('Check selection', 'inspect', '', 'primary') +
+      btn('Check whole model', 'scan') + btn('Clean model', 'cleanMode') + '</div>' + message;
+    list.innerHTML = '<div class="empty">Select one group or component and press <b>Check selection</b>,<br>or press <b>Check whole model</b>.</div>';
+    return;
+  }
+
+  var total = 0, fixable = 0, nested = false;
+  s.groups.forEach(function (g) {
+    total += g.ids.length;
+    if (g.type === 'nested') nested = true;
+    else if (g.fixable && !g.preview) fixable += g.ids.length;
+  });
+
+  var status;
+  if (s.solid && !total) status = '<div class="status good">&#10004; Solid' + (s.volume ? ' &middot; ' + s.volume : '') + '</div>';
+  else if (s.solid) status = '<div class="status bad">Solid, but ' + total + ' problem(s) to clean up</div>';
+  else status = '<div class="status bad">&#10008; Not solid &middot; ' + total + ' problem(s)</div>';
+
+  var shared = '';
+  if (s.copies > 1) {
+    shared = '<div class="note">' + s.copies + ' copies share this ' + s.kind.toLowerCase() +
+      ', so a fix changes all of them. ' + btn('Make unique', 'makeUnique') + '</div>';
+  }
+
+  head.innerHTML = back + '<div class="name">' + s.kind + ': ' + esc(s.target) + '</div>' + status +
+    '<div class="bar">' + (nested ? btn('Combine into one solid', 'combine', '', 'primary') : '') +
+    (fixable ? btn('Fix all', 'fixAll', '', nested ? '' : 'primary') : '') +
+    btn('Check again', 'recheck') + btn('Undo', 'undo') + '</div>' +
+    '<div class="bar" style="margin-top:6px">' + btn('Check selection', 'inspect') +
+    btn('Check whole model', 'scan') + btn('Clean model', 'cleanMode') + '</div>' + shared + message;
+
+  var html = '';
+  s.groups.forEach(function (g) {
+    html += '<div class="card" style="border-left-color:' + rgb(g.color) + '">' +
+      '<div class="title"><span>' + esc(g.title) + '<em class="count" style="background:' + rgb(g.color) + ';font-style:normal">' + g.ids.length + '</em></span>' +
+      '<label><input type="checkbox" data-action="toggle" data-arg="' + g.type + '"' + (g.hidden ? '' : ' checked') + '> show</label></div>' +
+      '<dl><dt>What it is</dt><dd>' + esc(g.what) + '</dd>' +
+      '<dt>Why it is a problem</dt><dd>' + esc(g.why) + '</dd>' +
+      '<dt>' + (g.fixable ? 'Automatic fix' : 'No automatic fix') + '</dt><dd>' + esc(g.fix) + '</dd>' +
+      '<dt>Fix it yourself</dt><dd>' + esc(g.manual) + '</dd></dl><div class="items">';
+    g.ids.slice(0, 60).forEach(function (id, i) {
+      html += '<button id="item' + id + '" data-action="focus" data-arg="' + id + '" title="Zoom to this one">#' + (i + 1) + '</button>';
+    });
+    if (g.ids.length > 60) html += '<span>+' + (g.ids.length - 60) + ' more</span>';
+    html += '</div>';
+    if (g.type === 'nested') {
+      html += '<div class="actions">' + btn('Move them out', 'fixType', g.type) +
+        btn('Combine into one solid', 'combine', '', 'primary') + '</div>';
+    } else if (g.fixable) {
+      html += '<div class="actions">' + btn('Fix selected', 'fixSelected', g.type) +
+        btn(g.ids.length > 1 ? 'Fix all ' + g.ids.length : 'Fix', 'fixType', g.type, 'primary') + '</div>';
+    }
+    html += '</div>';
+  });
+  list.innerHTML = html || '<div class="empty">No problems found.</div>';
+  window.groups = s.groups;
+  selected = 0;
+}
+
+function select(id) {
+  var old = document.getElementById('item' + selected);
+  if (old) old.className = '';
+  selected = id;
+  var item = document.getElementById('item' + id);
+  if (item) {
+    item.className = 'on';
+    item.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+document.addEventListener('click', function (event) {
+  var el = event.target;
+  var action = el.getAttribute && el.getAttribute('data-action');
+  if (!action) return;
+  var arg = el.getAttribute('data-arg');
+  if (action === 'fixSelected') {
+    var group = (window.groups || []).filter(function (g) { return g.type === arg; })[0];
+    if (group && group.ids.indexOf(selected) >= 0) sketchup.fix(selected);
+    else alert('First click one of the numbers above to pick a problem.');
+    return;
+  }
+  sketchup[action](arg);
+});
+
+document.addEventListener('DOMContentLoaded', function () { sketchup.ready(); });
+</script>
+</body>
+</html>

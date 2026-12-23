@@ -1,0 +1,206 @@
+module JNR
+  module SolidDoctor
+    # Builds known shapes, checks what Solid Doctor says about them, repairs them,
+    # and then erases them again. Best run in an empty model.
+    # Run it in the Ruby Console: JNR::SolidDoctor.run_tests
+    module Tests
+      module_function
+
+      # name => [shape, expected problems, volume after Fix All (nil = no repair test)]
+      def cases
+        box = box_faces([0, 0, 0], [10, 10, 10])
+        cavity = box_faces([3, 3, 3], [7, 7, 7]).map(&:reverse)
+        left = box_faces([0, 0, 0], [10, 10, 10])
+        right = box_faces([10, 0, 0], [20, 10, 10])
+        flap = [[0, 0, 10], [10, 0, 10], [10, -5, 15], [0, -5, 15]]
+        outline = [[[0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10, 10, 0]],
+                   [[10, 10, 0], [0, 10, 0]], [[0, 10, 0], [0, 0.1, 0]]]
+        {
+          'clean box' => [{ faces: box }, {}, 1000.0],
+          'box with a hollow inside' => [{ faces: box + cavity }, {}, 936.0],
+          'missing face' => [{ faces: box[0..-2] }, { hole: 1 }, 1000.0],
+          'flap' => [{ faces: box + [flap] }, { flap: 1 }, 1000.0],
+          # right[4] is the x = 10 side, the partition both halves share
+          'internal face' => [{ faces: left + right - [right[4]] }, { internal: 1 }, 2000.0],
+          'stray edge' => [{ faces: box, lines: [[[3, 3, 3], [6, 6, 6]]] }, { stray: 1 }, 1000.0],
+          'reversed face' => [{ faces: [box[0].reverse] + box[1..-1] }, { reversed: 1 }, 1000.0],
+          'small gap' => [{ faces: [], lines: outline }, { gap: 1 }, nil],
+          'two boxes overlapping' =>
+            [{ faces: box + box_faces([5, 5, 5], [15, 15, 15]) }, { crossing: 1 }, 1875.0],
+          'two boxes sharing an edge' =>
+            [{ faces: box + box_faces([10, 10, 0], [20, 20, 10]) }, { pinch: 1 }, nil]
+        }
+      end
+
+      # Outward-facing sides: bottom, top, front, back, left, right.
+      def box_faces(low, high)
+        a, b, c = low
+        x, y, z = high
+        [
+          [[a, b, c], [a, y, c], [x, y, c], [x, b, c]],
+          [[a, b, z], [x, b, z], [x, y, z], [a, y, z]],
+          [[a, b, c], [x, b, c], [x, b, z], [a, b, z]],
+          [[a, y, c], [a, y, z], [x, y, z], [x, y, c]],
+          [[a, b, c], [a, b, z], [a, y, z], [a, y, c]],
+          [[x, b, c], [x, y, c], [x, y, z], [x, b, z]]
+        ]
+      end
+
+      def run
+        model = Sketchup.active_model
+        results = []
+        before = model.entities.to_a
+        model.start_operation('Solid Doctor: Tests', true)
+        begin
+          cases.each do |name, (shape, expected, volume)|
+            results << check(name) { try_shape(model, shape, expected, volume) }
+          end
+          results << check('two spheres overlapping') { try_spheres(model) }
+          results << check('three spheres, deep overlap') { try_deep(model) }
+          results << check('combine groups into one solid') { try_combine(model) }
+          results << check('nested group') { try_nested(model) }
+          results << check('a failed check does not stop a scan') { try_failure }
+        ensure
+          # erased rather than rolled back, which is easier on SketchUp
+          added = model.entities.to_a - before
+          model.entities.erase_entities(added) unless added.empty?
+          model.commit_operation
+        end
+        failed = results.count { |ok| !ok }
+        puts "#{results.size - failed} passed, #{failed} failed (SketchUp #{Sketchup.version})"
+        failed.zero?
+      end
+
+      # The block returns nil when all is well, or a description of what is wrong.
+      def check(name)
+        problem = begin
+          yield
+        rescue StandardError => e
+          "#{e.class}: #{e.message} (#{(e.backtrace || []).first})"
+        end
+        puts problem ? "FAIL  #{name}: #{problem}" : "ok    #{name}"
+        problem.nil?
+      end
+
+      def build(model, shape)
+        group = model.entities.add_group
+        entities = group.definition.entities
+        made = shape[:faces].map do |pts|
+          [entities.add_face(pts.map { |p| Geom::Point3d.new(*p) }), pts]
+        end
+        # SketchUp picks a direction itself, so set it once everything is there
+        made.each do |face, pts|
+          wanted = Vec.newell(pts.map { |p| p.map(&:to_f) })
+          face.reverse! if Vec.dot(face.normal.to_a, wanted) < 0
+        end
+        (shape[:lines] || []).each do |a, b|
+          entities.add_line(Geom::Point3d.new(*a), Geom::Point3d.new(*b))
+        end
+        group
+      end
+
+      def problems(group)
+        Analyzer.new(group.definition.entities).run.group_by(&:type)
+                .map { |type, list| [type, list.size] }.to_h
+      end
+
+      def try_shape(model, shape, expected, volume)
+        group = build(model, shape)
+        found = problems(group)
+        return "expected #{expected}, found #{found}" unless found == expected
+        return nil unless volume
+        Repair.fix_all(group.definition.entities, [group])
+        group = Joiner.join(model, group) if found.key?(:crossing)
+        left = problems(group)
+        return "still has #{left} after repair" unless left.empty?
+        return 'not solid after repair' unless group.manifold?
+        return "volume is #{group.volume}, expected #{volume}" if (group.volume - volume).abs > 0.01
+        nil
+      end
+
+      def sphere_faces(centre, radius, around = 24, up = 12)
+        at = lambda do |i, j|
+          a = 2 * Math::PI * (i % around) / around
+          b = Math::PI * j / up
+          [centre[0] + radius * Math.sin(b) * Math.cos(a), centre[1] + radius * Math.sin(b) * Math.sin(a),
+           centre[2] + radius * Math.cos(b)]
+        end
+        (0...around).flat_map do |i|
+          (0...up).map do |j|
+            quad = [at.call(i, j), at.call(i, j + 1), at.call(i + 1, j + 1), at.call(i + 1, j)]
+            next quad[0, 3] if j.zero?
+            j == up - 1 ? [quad[0], quad[1], quad[3]] : quad
+          end
+        end
+      end
+
+      # The second sphere is off the grid of the first, as in a real model.
+      def try_spheres(model)
+        group = build(model, faces: sphere_faces([0, 0, 0], 20) + sphere_faces([21.3, 4.7, 3.1], 17))
+        separate = group.volume
+        return 'the quick scan test missed it' unless Scanner.shells_may_overlap?(group.definition.entities)
+        found = problems(group)
+        return "expected one crossing, found #{found}" unless found == { crossing: 1 }
+        group = Joiner.join(model, group)
+        left = problems(group)
+        return "still has #{left} after repair" unless left.empty?
+        return 'not solid after repair' unless group.manifold?
+        return "volume #{group.volume} did not drop from #{separate}" unless group.volume < separate * 0.98
+        nil
+      end
+
+      # Far more than DELETE_LIMIT is buried here, and that has to be fine.
+      def try_deep(model)
+        faces = [[0, 0, 0], [9.3, 2.1, 1.7], [4.1, 7.9, -5.3]].flat_map { |c| sphere_faces(c, 12) }
+        group = build(model, faces: faces)
+        joined?(Joiner.join(model, group))
+      end
+
+      def try_combine(model)
+        outer = model.entities.add_group
+        [[0, 0, 0], [5, 5, 5], [8, 8, 8]].each do |a|
+          low = a.map(&:to_f)
+          inner = outer.definition.entities.add_group
+          box_faces(low, low.map { |c| c + 10 }).each do |pts|
+            face = inner.definition.entities.add_face(pts.map { |p| Geom::Point3d.new(*p) })
+            face.reverse! if Vec.dot(face.normal.to_a, Vec.newell(pts)) < 0
+          end
+        end
+        outer = Joiner.join(model, outer)
+        return 'there are still groups inside' unless Repair.nested(outer.definition.entities).empty?
+        # 3000 - 125 - 343 - 8 for the overlaps, + 8 for the part all three share
+        joined?(outer) || ((outer.volume - 2532).abs > 0.01 ? "volume is #{outer.volume}, expected 2532" : nil)
+      end
+
+      def joined?(group)
+        left = problems(group)
+        return "still has #{left} after joining" unless left.empty?
+        group.manifold? ? nil : 'not solid after joining'
+      end
+
+      def try_nested(model)
+        group = build(model, faces: box_faces([0, 0, 0], [10, 10, 10]))
+        inside = group.definition.entities.add_group
+        inside.definition.entities.add_face([[2, 2, 2], [4, 2, 2], [4, 4, 2]].map { |p| Geom::Point3d.new(*p) })
+        found = problems(group)
+        found == { nested: 1 } ? nil : "expected one nested object, found #{found}"
+      end
+
+      # Stands in for an object SketchUp cannot read.
+      class Broken
+        def valid?
+          true
+        end
+
+        def definition
+          raise RuntimeError, 'deliberate test error', []
+        end
+      end
+
+      def try_failure
+        row = Scanner.examine(Scanner::Row.new([Broken.new], 'deliberately broken object', {}, :pending))
+        row.status == :failed ? nil : "status is #{row.status}"
+      end
+    end
+  end
+end
