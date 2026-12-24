@@ -3,6 +3,8 @@
 Finds out why a group or component is not solid, highlights each problem in the
 model, and repairs it.
 
+![Eight problems Solid Doctor finds: hole, stray face, internal face, reversed face, stray edge, open seam, small gap and overlap](docs/images/problems.png)
+
 ## What it does
 
 - **Check Selection** lists the problems in one object: holes, stray faces and
@@ -15,6 +17,17 @@ model, and repairs it.
 - **Clean Model** removes leftover lines and faces.
 - **About Solid Doctor** shows the version and author. They are also at the bottom
   of the panel.
+
+### The panel
+
+Each problem gets its own color, a plain explanation and a fix. The panel is shown
+here with sample problems.
+
+<img src="docs/images/panel.png" width="380" alt="The Solid Doctor panel listing a stray face and a hole, with Fix buttons">
+
+### Joining shapes
+
+![Two overlapping spheres: before, with the crossing found, and joined into one solid](docs/images/joining.png)
 
 ## Install
 
