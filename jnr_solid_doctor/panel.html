@@ -39,11 +39,14 @@
   .problem { display: inline-block; margin: 0 10px 3px 0; font-size: 12px; }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 5px; margin-right: 4px; }
   .row .actions { margin-top: 5px; }
+  footer { padding: 0 12px 14px; text-align: center; color: #6a727c; font-size: 12px; }
+  footer a { color: #1f6feb; cursor: pointer; text-decoration: underline; }
 </style>
 </head>
 <body>
 <header id="head"></header>
 <main id="list"></main>
+<footer id="about"></footer>
 <script>
 var selected = 0;
 
@@ -116,6 +119,11 @@ function renderClean(s, head, list, message) {
       '<em class="count" style="background:' + rgb(i.color) + ';font-style:normal">' + i.count + '</em></div>' +
       '<div class="sub">' + esc(i.what) + '</div></div>';
   }).join('');
+}
+
+function about(a) {
+  document.getElementById('about').innerHTML = 'Solid Doctor ' + esc(a.version) + ' &middot; by ' + esc(a.author) +
+    ' &middot; <a data-action="website">GitHub</a>';
 }
 
 function render(s) {

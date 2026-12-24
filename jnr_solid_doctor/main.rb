@@ -13,6 +13,11 @@ module JNR
       @session.show(start)
     end
 
+    def self.about
+      UI.messagebox("Solid Doctor\n\nVersion: #{VERSION}\nAuthor: #{AUTHOR}\nWebsite: #{WEBSITE}\n\n" \
+                    "Running in SketchUp #{Sketchup.version}")
+    end
+
     # For developers: type JNR::SolidDoctor.run_tests in the Ruby Console.
     def self.run_tests
       require File.join(__dir__, 'tests')
@@ -37,6 +42,8 @@ module JNR
       menu.add_item('Check Selection') { SolidDoctor.open }
       menu.add_item('Check Whole Model') { SolidDoctor.open(:model) }
       menu.add_item('Clean Model') { SolidDoctor.open(:clean) }
+      menu.add_separator
+      menu.add_item('About Solid Doctor') { SolidDoctor.about }
 
       toolbar = UI::Toolbar.new('Solid Doctor')
       toolbar.add_item(command)

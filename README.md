@@ -13,10 +13,12 @@ model, and repairs it.
   overlap, using SketchUp's own solid tools.
 - **Check Whole Model** finds every object that needs repair.
 - **Clean Model** removes leftover lines and faces.
+- **About Solid Doctor** shows the version and author. They are also at the bottom
+  of the panel.
 
 ## Install
 
-1. Download `dist/jnr_solid_doctor_1.4.1.rbz`.
+1. Download `dist/jnr_solid_doctor_1.4.2.rbz`.
 2. In SketchUp, open **Extension Manager > Install Extension** and choose the file.
 3. Restart SketchUp and open **Extensions > Solid Doctor**.
 
@@ -31,7 +33,7 @@ Needs SketchUp 2017 or newer.
 - Joining uses Union in SketchUp Pro and Outer Shell otherwise. Outer Shell fills
   hollow spaces.
 - A joined object comes back as a new group, even if it was a component.
-- Version 1.4.1 works in SketchUp 2027. Other versions have not been confirmed.
+- Works in SketchUp 2027 (confirmed with version 1.4.1). Other versions have not been confirmed.
 
 ## For developers
 

@@ -3,6 +3,10 @@ require 'extensions.rb'
 
 module JNR
   module SolidDoctor
+    # The only place the version is written. About and the panel read it from here.
+    VERSION = '1.4.2'.freeze
+    AUTHOR = 'JNR'.freeze
+    WEBSITE = 'https://github.com/junaramaro/solid-doctor'.freeze
     MIN_SKETCHUP = 2017
 
     if Sketchup.version.to_i + 2000 < MIN_SKETCHUP
@@ -10,8 +14,8 @@ module JNR
     elsif !file_loaded?(__FILE__)
       extension = SketchupExtension.new('Solid Doctor', 'jnr_solid_doctor/main')
       extension.description = 'Lists, color codes and repairs the problems that stop a group or component being solid.'
-      extension.version = '1.4.1'
-      extension.creator = 'JNR'
+      extension.version = VERSION
+      extension.creator = AUTHOR
       Sketchup.register_extension(extension, true)
       file_loaded(__FILE__)
     end

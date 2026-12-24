@@ -141,6 +141,7 @@ module JNR
           push
         end
         on('cleanRun') { clean_run }
+        on('website') { UI.openURL(WEBSITE) }
         on('undo') do
           Sketchup.undo
           UI.start_timer(0.1, false) do
@@ -416,6 +417,7 @@ module JNR
 
       def push
         return unless @dialog
+        js("about(#{JSON.generate(version: VERSION, author: AUTHOR)})")
         js("render(#{JSON.generate(state)})")
       end
 
