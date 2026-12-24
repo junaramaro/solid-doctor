@@ -372,6 +372,7 @@ module JNR
       # for the whole object, because they are all joined at once.
       def find_crossings
         @crossing = Set.new
+        @crossing_pairs = []
         checked = crossing_candidates
         return if checked.empty?
         corners = Hash.new { |h, fi| h[fi] = Set.new(@faces[fi].loops.flatten) }
@@ -386,6 +387,7 @@ module JNR
           next unless line
           lines << line
           @crossing << a << b
+          @crossing_pairs << [a, b]
         end
         return if lines.empty?
         refs = @crossing.map { |fi| @faces[fi].ref }
@@ -783,8 +785,11 @@ module JNR
         internal = []
         shells.each_with_index do |shell, gi|
           next unless shell
-          # an overlapping shell can start inside another without being a hollow
-          cavity = groups[gi].none? { |fi| @crossing.include?(fi) } && depth(gi, shells).odd?
+          around = depth(gi, shells, crossing_partners(gi, groups))
+          # Counting shells only works while they do not overlap. Once they do, a
+          # shell inside can be a hollow or a buried solid. Only the way it faces
+          # now tells which, so believe that.
+          cavity = @crossing_pairs.empty? ? around.odd? : around > 0 && faces_inward?(groups[gi], shell)
           groups[gi].each do |fi|
             front = shell[:outside].include?(fi * 2)
             back = shell[:outside].include?(fi * 2 + 1)
@@ -887,14 +892,28 @@ module JNR
         { outside: outside, faces: group }
       end
 
+      # The shells that this one runs through.
+      def crossing_partners(index, groups)
+        return [] if @crossing_pairs.empty?
+        @shell_of ||= groups.each_with_index.flat_map { |g, i| g.map { |fi| [fi, i] } }.to_h
+        @crossing_pairs.map { |pair| pair.map { |fi| @shell_of[fi] } }
+                       .select { |pair| pair.include?(index) }.flatten.uniq - [index]
+      end
+
+      def faces_inward?(group, shell)
+        inward = group.count { |fi| !shell[:outside].include?(fi * 2) && shell[:outside].include?(fi * 2 + 1) }
+        inward * 2 > group.size
+      end
+
       # How many other shells surround this one (odd = it is a hollow cavity).
-      def depth(index, shells)
+      # Shells in skip cross it, so they do not surround it.
+      def depth(index, shells, skip = [])
         return 0 if shells.size < 2
         p = @pos[@faces[shells[index][:faces][0]].loops[0][0]]
         dir = Vec.unit([0.5773, 0.5791, 0.5756])
         count = 0
         shells.each_with_index do |other, i|
-          next if i == index || other.nil?
+          next if i == index || other.nil? || skip.include?(i)
           hits = 0
           other[:faces].each do |fi|
             next unless other[:outside].include?(fi * 2) ^ other[:outside].include?(fi * 2 + 1)

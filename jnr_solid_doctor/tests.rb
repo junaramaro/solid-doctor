@@ -27,6 +27,12 @@ module JNR
           'small gap' => [{ faces: [], lines: outline }, { gap: 1 }, nil],
           'two boxes overlapping' =>
             [{ faces: box + box_faces([5, 5, 5], [15, 15, 15]) }, { crossing: 1 }, 1875.0],
+          'overlap beside a hollow' =>
+            [{ faces: box + box_faces([1, 1, 1], [3, 3, 3]).map(&:reverse) + box_faces([5, 5, 5], [15, 15, 15]) },
+             { crossing: 1 }, 1867.0],
+          'overlap reaching into a hollow' =>
+            [{ faces: box + box_faces([3, 3, 3], [8, 8, 8]).map(&:reverse) + box_faces([5, 5, 5], [15, 15, 15]) },
+             { crossing: 1 }, 1777.0],
           'two boxes sharing an edge' =>
             [{ faces: box + box_faces([10, 10, 0], [20, 20, 10]) }, { pinch: 1 }, nil]
         }

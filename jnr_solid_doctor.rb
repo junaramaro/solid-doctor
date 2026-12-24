@@ -4,7 +4,7 @@ require 'extensions.rb'
 module JNR
   module SolidDoctor
     # The only place the version is written. About and the panel read it from here.
-    VERSION = '1.4.2'.freeze
+    VERSION = '1.4.3'.freeze
     AUTHOR = 'JNR'.freeze
     WEBSITE = 'https://github.com/junaramaro/solid-doctor'.freeze
     MIN_SKETCHUP = 2017

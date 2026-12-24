@@ -133,17 +133,150 @@ module JNR
         result
       end
 
-      # union keeps hollows but needs SketchUp Pro. outer_shell fills them.
+      NOT_JOINED = 'SketchUp could not join two of the shapes. Make sure they overlap, or move one slightly. ' \
+                   'If they are very small, scale everything up first'.freeze
+
+      # SketchUp gets hollows wrong in both tools. union fills any hollow the other
+      # shape does not touch. outer_shell keeps every hollow, even where the other
+      # shape covers it, and fills those made by the joining itself. So this uses
+      # union, and then puts back the hollows it should not have filled.
       def merge(one, two)
+        hollows = hollows_to_keep(one, two)
         way = Sketchup.is_pro? ? :union : :outer_shell
-        Joiner.log("join: #{way}")
+        Joiner.log("join: #{way}#{", keeping #{hollows.size} hollow(s)" unless hollows.empty?}")
         result = one.public_send(way, two)
         unless result
           raise Failed, 'SketchUp could not join two of the shapes. Make sure they overlap, or move one slightly. ' \
                         'If they are very small, scale everything up first'
         end
         [one, two].each { |e| e.erase! if e.valid? && e != result }
+        there = hollows_of(result).map { |h| h[:box] }
+        hollows.each { |h| add_hollow(result, h[:faces]) unless there.any? { |b| same_box?(b, h[:box]) } }
         result
+      end
+
+      # Hollows that no part of the other shape reaches into.
+      def hollows_to_keep(one, two)
+        [[one, two], [two, one]].flat_map do |owner, other|
+          hollows = hollows_of(owner)
+          next [] if hollows.empty?
+          around = triangles(shells(other.definition.entities).flatten, other.transformation)
+          hollows.select do |h|
+            # where the surfaces cross, SketchUp cuts the hollow correctly itself
+            crossed = crossing?(h[:triangles], around)
+            if !crossed && inside_solid?(around[0][:pts][0], h[:triangles])
+              raise Failed, 'one shape sits loose in the hollow of another, so there is nothing to join'
+            end
+            covered = !crossed && inside_solid?(h[:triangles][0][:pts][0], around)
+            if (crossed || covered) && !Sketchup.is_pro?
+              raise Failed, 'a hollow is partly covered by another shape, and joining those needs SketchUp Pro'
+            end
+            !crossed && !covered
+          end
+        end
+      end
+
+      # The hollows of a solid, in model coordinates. Each face is
+      # [outline, openings, material, back material].
+      def hollows_of(solid)
+        all = shells(solid.definition.entities)
+        return [] if all.size < 2
+        place = solid.transformation
+        all.select { |s| signed_volume(s) < 0 }.map do |shell|
+          faces = shell.map do |f|
+            openings = f.loops.reject(&:outer?).map { |l| l.vertices.map { |v| v.position.transform(place) } }
+            [f.outer_loop.vertices.map { |v| v.position.transform(place) }, openings, f.material, f.back_material]
+          end
+          { faces: faces, triangles: triangles(shell, place), box: point_box(faces.flat_map(&:first).map(&:to_a)) }
+        end
+      end
+
+      def point_box(pts)
+        [(0..2).map { |a| pts.map { |p| p[a].to_f }.min }, (0..2).map { |a| pts.map { |p| p[a].to_f }.max }]
+      end
+
+      def same_box?(one, two)
+        one.flatten.zip(two.flatten).all? { |a, b| (a - b).abs < 0.01 }
+      end
+
+      def triangles(faces, place)
+        faces.flat_map do |f|
+          mesh = f.mesh(0)
+          (1..mesh.count_polygons).map do |i|
+            pts = mesh.polygon_points_at(i).map { |p| p.transform(place).to_a.map(&:to_f) }
+            { pts: pts, box: point_box(pts), normal: Vec.unit(Vec.newell(pts)) }
+          end
+        end
+      end
+
+      def crossing?(some, others)
+        whole = point_box(some.flat_map { |t| t[:pts] })
+        near = others.select { |t| meet?(t[:box], whole) }
+        some.any? { |s| near.any? { |t| meet?(s[:box], t[:box]) && triangles_cross?(s, t) } }
+      end
+
+      def triangles_cross?(s, t)
+        along = Vec.cross(s[:normal], t[:normal])
+        return false if Vec.length(along) < 1e-6
+        spans = [[s, t], [t, s]].map do |a, b|
+          cut = cut_points(a[:pts], b[:pts][0], b[:normal])
+          return false if cut.size < 2
+          cut.map { |p| Vec.dot(p, along) }.minmax
+        end
+        spans.map(&:first).max < spans.map(&:last).min
+      end
+
+      # Where the outline of a triangle passes through a plane.
+      def cut_points(pts, origin, normal)
+        heights = pts.map { |p| Vec.dot(Vec.sub(p, origin), normal) }
+        (0..2).select { |i| heights[i - 1] * heights[i] <= 0 && heights[i - 1] != heights[i] }.map do |i|
+          a = heights[i - 1]
+          Vec.add(pts[i - 1], Vec.scale(Vec.sub(pts[i], pts[i - 1]), a / (a - heights[i])))
+        end
+      end
+
+      def inside_solid?(point, faces)
+        dir = Vec.unit([0.5773, 0.5791, 0.5756])
+        faces.count { |t| Vec.ray_hits?(point, dir, t[:pts]) }.odd?
+      end
+
+      # Adds the faces of a hollow to a solid, facing into the hollow.
+      def add_hollow(solid, faces)
+        entities = solid.definition.entities
+        back = solid.transformation.inverse
+        made = faces.map do |outer, openings, material, back_material|
+          face = entities.add_face(outer.map { |p| p.transform(back) })
+          openings.each do |points|
+            opening = entities.add_face(points.map { |p| p.transform(back) })
+            opening.erase! if opening && opening != face
+          end
+          face.material = material
+          face.back_material = back_material
+          face
+        end
+        # all faces must agree on a side before the volume says which side that is
+        orient(made)
+        made.each(&:reverse!) if signed_volume(made) > 0
+      end
+
+      # Turns connected faces so that neighbours agree.
+      def orient(faces)
+        left = Set.new(faces)
+        until left.empty?
+          queue = [left.first]
+          left.delete(queue.first)
+          until queue.empty?
+            face = queue.pop
+            face.edges.each do |e|
+              e.faces.each do |other|
+                next unless left.include?(other)
+                left.delete(other)
+                other.reverse! if e.reversed_in?(face) == e.reversed_in?(other)
+                queue << other
+              end
+            end
+          end
+        end
       end
 
       # Joined shapes are never bigger than their sum or smaller than the biggest.

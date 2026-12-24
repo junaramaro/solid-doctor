@@ -31,7 +31,7 @@ here with sample problems.
 
 ## Install
 
-1. Download `dist/jnr_solid_doctor_1.4.2.rbz`.
+1. Download `dist/jnr_solid_doctor_1.4.3.rbz`.
 2. In SketchUp, open **Extension Manager > Install Extension** and choose the file.
 3. Restart SketchUp and open **Extensions > Solid Doctor**.
 
@@ -43,10 +43,11 @@ Needs SketchUp 2017 or newer.
 ## Good to know
 
 - Save your model first, or try it on a copy. Repairs delete and replace geometry.
-- Joining uses Union in SketchUp Pro and Outer Shell otherwise. Outer Shell fills
-  hollow spaces.
+- Joining uses Union in SketchUp Pro and Outer Shell otherwise. Hollows are
+  kept, but joining into a hollow needs Pro.
 - A joined object comes back as a new group, even if it was a component.
-- Works in SketchUp 2027 (confirmed with version 1.4.1). Other versions have not been confirmed.
+- Stress tested in SketchUp Pro 2020 (version 1.4.3). Version 1.4.1 was confirmed in
+  SketchUp 2027. Other versions have not been confirmed.
 
 ## For developers
 
