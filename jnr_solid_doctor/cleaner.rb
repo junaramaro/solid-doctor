@@ -93,8 +93,7 @@ module JNR
 
       def stray_faces(target, faces)
         return [] if faces.empty?
-        flagged = Analyzer.new(target.entities).run
-                          .select { |i| i.type == :flap }.flat_map(&:entities).uniq
+        flagged = Analyzer.new(target.entities).stray_faces
         # an object that is nothing but flat faces is a deliberate flat object
         return [] if target.key != :root && flagged.size >= faces.size
         flagged

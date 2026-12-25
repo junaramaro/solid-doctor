@@ -2,11 +2,11 @@ require 'sketchup.rb'
 
 module JNR
   module SolidDoctor
-    %w[vec issue_types analyzer repair scanner joiner cleaner highlight_tool session].each do |name|
+    %w[vec issue_types analyzer repair scanner joiner safety cleaner highlight_tool session].each do |name|
       require File.join(__dir__, name)
     end
 
-    # start: :object, :model or :clean
+    # start: :object, :model, :join or :clean
     def self.open(start = :object)
       return unless Sketchup.active_model
       @session ||= Session.new
@@ -30,33 +30,48 @@ module JNR
       puts File.exist?(Joiner::LOG) ? File.readlines(Joiner::LOG).last(25).join : 'Nothing recorded yet.'
     end
 
-    unless @ui_loaded
-      command = UI::Command.new('Solid Doctor') { SolidDoctor.open }
-      command.tooltip = 'Solid Doctor'
-      command.status_bar_text = 'Find out why a group or component is not solid, and fix it.'
-      icon = File.join(__dir__, 'icon.svg')
-      command.small_icon = icon
-      command.large_icon = icon
+    # Every command appears in the menu and, with an icon, on the toolbar. Being
+    # commands, they can all be given a keyboard shortcut.
+    def self.command(title, tip, icon, &block)
+      command = UI::Command.new(title, &block)
+      command.menu_text = title
+      command.tooltip = title
+      command.status_bar_text = tip
+      command.small_icon = command.large_icon = File.join(__dir__, icon)
+      command
+    end
 
+    unless @ui_loaded
+      commands = [
+        command('Check Selection', 'Find out why the selected group or component is not solid, and fix it.',
+                'icon.svg') { SolidDoctor.open },
+        command('Check Whole Model', 'List every object in the model that is not a proper solid.',
+                'icon_model.svg') { SolidDoctor.open(:model) },
+        command('Join into One Solid', 'Select two or more solids, or one group that holds them, to make one solid.',
+                'icon_join.svg') { SolidDoctor.open(:join) },
+        command('Clean Model', 'Find leftover lines and faces. Nothing changes until you say so.',
+                'icon_clean.svg') { SolidDoctor.open(:clean) }
+      ]
       menu = UI.menu('Extensions').add_submenu('Solid Doctor')
-      menu.add_item('Check Selection') { SolidDoctor.open }
-      menu.add_item('Check Whole Model') { SolidDoctor.open(:model) }
-      menu.add_item('Clean Model') { SolidDoctor.open(:clean) }
+      toolbar = UI::Toolbar.new('Solid Doctor')
+      commands.each do |c|
+        menu.add_item(c)
+        toolbar.add_item(c)
+      end
       menu.add_separator
       menu.add_item('About Solid Doctor') { SolidDoctor.about }
-
-      toolbar = UI::Toolbar.new('Solid Doctor')
-      toolbar.add_item(command)
       toolbar.restore
 
       UI.add_context_menu_handler do |menu|
         # there can be no model at all since tabs came in (SketchUp 2027)
         model = Sketchup.active_model
-        next unless model
-        selection = model.selection
-        only = selection.length == 1 ? selection.first : nil
-        if only.is_a?(Sketchup::Group) || only.is_a?(Sketchup::ComponentInstance)
+        next unless model && model.selection.length.between?(1, 200)
+        solids = model.selection.grep(Sketchup::Group) + model.selection.grep(Sketchup::ComponentInstance)
+        next if solids.empty? || solids.size < model.selection.length
+        if solids.size == 1
           menu.add_item('Solid Doctor: Check Solid') { SolidDoctor.open }
+        else
+          menu.add_item("Solid Doctor: Join #{solids.size} into One Solid") { SolidDoctor.open(:join) }
         end
       end
       @ui_loaded = true

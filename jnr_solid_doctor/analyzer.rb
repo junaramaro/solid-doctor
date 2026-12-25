@@ -48,6 +48,16 @@ module JNR
         @issues.sort_by { |i| TYPES[i.type][:order] }
       end
 
+      # Only the faces that float loose or stick out. Much quicker than run.
+      def stray_faces
+        read
+        weld_seams
+        @stray = @edges.keys.select { |k| @edges[k].uses.empty? }
+        find_flaps
+        find_loose_sheets
+        @issues.select { |i| i.type == :flap }.flat_map(&:entities).uniq
+      end
+
       private
 
       # ---- reading ---------------------------------------------------------
@@ -251,23 +261,37 @@ module JNR
       def find_t_junctions
         open = @edges.values.select { |e| e.uses.size <= 1 }
         vertices = open.flat_map { |e| [e.a, e.b] }.uniq
-        return if vertices.size > 4000
+        # sorted along each axis, so an edge only looks at the points beside it
+        sorted = (0..2).map { |a| vertices.each_with_index.map { |v, i| [@pos[v][a], i] }.sort }
         open.each do |edge|
           a, b = segment(edge)
           ab = Vec.sub(b, a)
           len = Vec.length(ab)
           next if len < Vec::TOL
           dir = Vec.scale(ab, 1.0 / len)
-          vertices.each do |v|
-            next if v == edge.a || v == edge.b
+          hit = beside(sorted, a, b).select do |i|
+            v = vertices[i]
+            next false if v == edge.a || v == edge.b
             ap = Vec.sub(@pos[v], a)
             t = Vec.dot(ap, dir)
-            next if t <= Vec::TOL || t >= len - Vec::TOL
-            next if Vec.length(Vec.sub(ap, Vec.scale(dir, t))) > Vec::TOL
-            @issues << Issue.new(:split, [edge.ref], [segment(edge)], [], @pos[v])
-            break
-          end
+            next false if t <= Vec::TOL || t >= len - Vec::TOL
+            Vec.length(Vec.sub(ap, Vec.scale(dir, t))) <= Vec::TOL
+          end.min
+          @issues << Issue.new(:split, [edge.ref], [segment(edge)], [], @pos[vertices[hit]]) if hit
         end
+      end
+
+      # Indices of the points level with the segment a-b, on the axis where there
+      # are fewest of them.
+      def beside(sorted, a, b)
+        ranges = sorted.each_with_index.map do |list, axis|
+          low, high = [a[axis], b[axis]].minmax
+          from = (0...list.size).bsearch { |i| list[i][0] >= low - SEAM_TOL } || list.size
+          to = (0...list.size).bsearch { |i| list[i][0] > high + SEAM_TOL } || list.size
+          [to - from, list, from]
+        end
+        count, list, from = ranges.min_by(&:first)
+        list[from, count].map(&:last)
       end
 
       # ---- flaps -----------------------------------------------------------
@@ -355,6 +379,8 @@ module JNR
         components.each do |group|
           keys = group.flat_map { |i| @faces[i].uses.map(&:first) }.uniq
           next if keys.any? { |k| alive_uses(@edges[k]).size > 2 }
+          # closed on every side: a very thin plate, not a loose sheet
+          next if keys.none? { |k| alive_uses(@edges[k]).size == 1 }
           n = @faces[group[0]].normal
           origin = @pos[@faces[group[0]].loops[0][0]]
           flat = group.all? do |i|
@@ -623,11 +649,9 @@ module JNR
       end
 
       def same_as_face?(vertices)
-        set = Set.new(vertices)
-        alive_faces.any? do |i|
-          loops = @faces[i].loops
-          loops.size == 1 && loops[0].size == set.size && set == Set.new(loops[0])
-        end
+        # looked up once: no face comes or goes while holes are being traced
+        @outlines ||= Set.new(alive_faces.select { |i| @faces[i].loops.size == 1 }.map { |i| Set.new(@faces[i].loops[0]) })
+        @outlines.include?(Set.new(vertices))
       end
 
       def report_open_edges(keys)

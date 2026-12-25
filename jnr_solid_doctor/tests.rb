@@ -18,6 +18,7 @@ module JNR
         {
           'clean box' => [{ faces: box }, {}, 1000.0],
           'box with a hollow inside' => [{ faces: box + cavity }, {}, 936.0],
+          'very thin plate' => [{ faces: box_faces([0, 0, 0], [10, 10, 0.002]) }, {}, 0.2],
           'missing face' => [{ faces: box[0..-2] }, { hole: 1 }, 1000.0],
           'flap' => [{ faces: box + [flap] }, { flap: 1 }, 1000.0],
           # right[4] is the x = 10 side, the partition both halves share
@@ -56,7 +57,6 @@ module JNR
         model = Sketchup.active_model
         results = []
         before = model.entities.to_a
-        model.start_operation('Solid Doctor: Tests', true)
         begin
           cases.each do |name, (shape, expected, volume)|
             results << check(name) { try_shape(model, shape, expected, volume) }
@@ -64,17 +64,30 @@ module JNR
           results << check('two spheres overlapping') { try_spheres(model) }
           results << check('three spheres, deep overlap') { try_deep(model) }
           results << check('combine groups into one solid') { try_combine(model) }
+          results << check('join separate objects') { try_several(model) }
+          results << check('one shape wholly inside another') { try_buried(model) }
           results << check('nested group') { try_nested(model) }
           results << check('a failed check does not stop a scan') { try_failure }
         ensure
           # erased rather than rolled back, which is easier on SketchUp
           added = model.entities.to_a - before
-          model.entities.erase_entities(added) unless added.empty?
-          model.commit_operation
+          act(model) { model.entities.erase_entities(added) } unless added.empty?
         end
         failed = results.count { |ok| !ok }
         puts "#{results.size - failed} passed, #{failed} failed (SketchUp #{Sketchup.version})"
         failed.zero?
+      end
+
+      # Each change is a step of its own, as in real use. SketchUp can get stuck
+      # when saving after something was built and joined in one step.
+      def act(model)
+        model.start_operation('Solid Doctor: Tests', true)
+        result = yield
+        model.commit_operation
+        result
+      rescue StandardError
+        model.abort_operation
+        raise
       end
 
       # The block returns nil when all is well, or a description of what is wrong.
@@ -89,6 +102,10 @@ module JNR
       end
 
       def build(model, shape)
+        act(model) { build_shape(model, shape) }
+      end
+
+      def build_shape(model, shape)
         group = model.entities.add_group
         entities = group.definition.entities
         made = shape[:faces].map do |pts|
@@ -115,8 +132,8 @@ module JNR
         found = problems(group)
         return "expected #{expected}, found #{found}" unless found == expected
         return nil unless volume
-        Repair.fix_all(group.definition.entities, [group])
-        group = Joiner.join(model, group) if found.key?(:crossing)
+        act(model) { Repair.fix_all(group.definition.entities, [group]) }
+        group = act(model) { Joiner.join(model, group) } if found.key?(:crossing)
         left = problems(group)
         return "still has #{left} after repair" unless left.empty?
         return 'not solid after repair' unless group.manifold?
@@ -147,7 +164,7 @@ module JNR
         return 'the quick scan test missed it' unless Scanner.shells_may_overlap?(group.definition.entities)
         found = problems(group)
         return "expected one crossing, found #{found}" unless found == { crossing: 1 }
-        group = Joiner.join(model, group)
+        group = act(model) { Joiner.join(model, group) }
         left = problems(group)
         return "still has #{left} after repair" unless left.empty?
         return 'not solid after repair' unless group.manifold?
@@ -159,10 +176,18 @@ module JNR
       def try_deep(model)
         faces = [[0, 0, 0], [9.3, 2.1, 1.7], [4.1, 7.9, -5.3]].flat_map { |c| sphere_faces(c, 12) }
         group = build(model, faces: faces)
-        joined?(Joiner.join(model, group))
+        joined?(act(model) { Joiner.join(model, group) })
       end
 
       def try_combine(model)
+        outer = act(model) { boxes_in_a_group(model) }
+        outer = act(model) { Joiner.join(model, outer) }
+        return 'there are still groups inside' unless Repair.nested(outer.definition.entities).empty?
+        # 3000 - 125 - 343 - 8 for the overlaps, + 8 for the part all three share
+        joined?(outer) || ((outer.volume - 2532).abs > 0.01 ? "volume is #{outer.volume}, expected 2532" : nil)
+      end
+
+      def boxes_in_a_group(model)
         outer = model.entities.add_group
         [[0, 0, 0], [5, 5, 5], [8, 8, 8]].each do |a|
           low = a.map(&:to_f)
@@ -172,10 +197,25 @@ module JNR
             face.reverse! if Vec.dot(face.normal.to_a, Vec.newell(pts)) < 0
           end
         end
-        outer = Joiner.join(model, outer)
-        return 'there are still groups inside' unless Repair.nested(outer.definition.entities).empty?
-        # 3000 - 125 - 343 - 8 for the overlaps, + 8 for the part all three share
-        joined?(outer) || ((outer.volume - 2532).abs > 0.01 ? "volume is #{outer.volume}, expected 2532" : nil)
+        outer
+      end
+
+      # The same three boxes, side by side in the model.
+      def try_several(model)
+        solids = [[0, 0, 0], [5, 5, 5], [8, 8, 8]].map do |a|
+          build(model, faces: box_faces(a.map(&:to_f), a.map { |c| c + 10.0 }))
+        end
+        joined = act(model) { Joiner.join_several(model, solids) }
+        return 'the originals are still there' if solids.any?(&:valid?)
+        joined?(joined) || ((joined.volume - 2532).abs > 0.01 ? "volume is #{joined.volume}, expected 2532" : nil)
+      end
+
+      # The second box is inside the first, and the third runs through both.
+      def try_buried(model)
+        group = build(model, faces: box_faces([0, 0, 0], [20, 20, 20]) + box_faces([3, 3, 3], [12, 12, 12]) +
+                                    box_faces([8, 8, 8], [15, 15, 30]))
+        joined = act(model) { Joiner.join(model, group) }
+        joined?(joined) || ((joined.volume - 8490).abs > 0.01 ? "volume is #{joined.volume}, expected 8490" : nil)
       end
 
       def joined?(group)
@@ -186,8 +226,12 @@ module JNR
 
       def try_nested(model)
         group = build(model, faces: box_faces([0, 0, 0], [10, 10, 10]))
-        inside = group.definition.entities.add_group
-        inside.definition.entities.add_face([[2, 2, 2], [4, 2, 2], [4, 4, 2]].map { |p| Geom::Point3d.new(*p) })
+        inside = act(model) do
+          g = group.definition.entities.add_group
+          g.definition.entities.add_face([[2, 2, 2], [4, 2, 2], [4, 4, 2]].map { |p| Geom::Point3d.new(*p) })
+          g
+        end
+        return 'group was lost' unless inside.valid?
         found = problems(group)
         found == { nested: 1 } ? nil : "expected one nested object, found #{found}"
       end

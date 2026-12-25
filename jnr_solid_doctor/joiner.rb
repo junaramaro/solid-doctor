@@ -11,6 +11,8 @@ module JNR
     module Joiner
       # The message says why, in words meant for the user.
       class Failed < StandardError; end
+      # SketchUp's solid tools gave no result or a bad one. Worth another try.
+      class BadJoin < Failed; end
 
       Piece = Struct.new(:definition, :transform, :material, :name, :shells)
 
@@ -20,15 +22,80 @@ module JNR
       # The model root must be the open context.
       def join(model, instance)
         source = instance.definition
-        pieces = pieces_of(source, Geom::Transformation.new, nil, Scanner.name_of(instance))
+        result = build(model, pieces_of(source, Geom::Transformation.new, nil, Scanner.name_of(instance)))
+        swap(source, instance, result)
+      end
+
+      # Joins separate objects that sit side by side in the same group or in the
+      # model itself. Other copies of them are not touched. Returns the new object.
+      def join_several(model, instances)
+        locked = instances.find(&:locked?)
+        raise Failed, "#{Scanner.name_of(locked)} is locked. Unlock it first" if locked
+        pieces = instances.flat_map { |i| pieces_of(i.definition, i.transformation, i.material, Scanner.name_of(i)) }
+        result = build(model, pieces)
+        first = instances.first
+        new = first.parent.entities.add_instance(result.definition, result.transformation)
+        dress(new, first)
+        new.material = nil # already put on the faces
+        instances.each { |i| i.erase! if i.valid? }
+        result.erase!
+        Joiner.log('join: done')
+        new
+      end
+
+      # SketchUp drops very short edges, and that can spoil a join. So when it goes
+      # wrong it is done again on enlarged copies. Only copies are ever thrown away.
+      SCALES = [1, 100, 1000].freeze
+
+      def build(model, pieces)
         raise Failed, 'there are no faces to join' if pieces.empty?
         Joiner.log("join: #{pieces.size} piece(s)")
-        solids = pieces.map { |piece| copy_piece(model, piece) }
+        before = model.entities.to_a
+        problem = nil
+        SCALES.each do |scale|
+          begin
+            return build_at(model, pieces, scale)
+          rescue BadJoin => e
+            Joiner.log("join: at #{scale}x: #{e.message}")
+            problem ||= e
+            left = model.entities.to_a - before
+            model.entities.erase_entities(left) unless left.empty?
+          end
+        end
+        raise problem
+      end
+
+      def build_at(model, pieces, scale)
+        grow = Geom::Transformation.scaling(scale, scale, scale)
+        solids = pieces.map { |piece| copy_piece(model, piece, grow) }
         volumes = solids.map { |s| s.volume.abs }
+        originals = solids.map { |s| triangles(s.definition.entities.grep(Sketchup::Face), s.transformation) }
         result = merge_all(solids)
+        drop_buried(result)
         Joiner.log('join: checking the result')
         check(result, volumes)
-        swap(source, instance, result)
+        compare(originals, result)
+        scale == 1 ? result : shrink(model, result, scale, volumes)
+      end
+
+      # Back to normal size. Normally the shape itself is made smaller. If that
+      # costs it an edge, a copy is kept that is large inside but shown smaller.
+      def shrink(model, result, scale, volumes)
+        down = Geom::Transformation.scaling(1.0 / scale, 1.0 / scale, 1.0 / scale)
+        spare = model.entities.add_instance(result.definition, down * result.transformation)
+        spare.make_unique
+        entities = result.definition.entities
+        entities.transform_entities(down * result.transformation, entities.to_a)
+        result.transformation = Geom::Transformation.new
+        begin
+          check(result, volumes.map { |v| v / scale**3 })
+          spare.erase!
+          result
+        rescue BadJoin
+          result.erase!
+          check(spare, volumes.map { |v| v / scale**3 })
+          spare
+        end
       end
 
       # ---- taking the object apart ------------------------------------------
@@ -103,9 +170,9 @@ module JNR
 
       # ---- working on copies --------------------------------------------------
 
-      def copy_piece(model, piece)
+      def copy_piece(model, piece, grow)
         Joiner.log("join: copying #{piece.name}")
-        copy = model.entities.add_instance(piece.definition, piece.transform)
+        copy = model.entities.add_instance(piece.definition, grow * piece.transform)
         copy.make_unique
         raise Failed, 'SketchUp could not make a working copy' if copy.definition == piece.definition
         entities = copy.definition.entities
@@ -146,7 +213,7 @@ module JNR
         Joiner.log("join: #{way}#{", keeping #{hollows.size} hollow(s)" unless hollows.empty?}")
         result = one.public_send(way, two)
         unless result
-          raise Failed, 'SketchUp could not join two of the shapes. Make sure they overlap, or move one slightly. ' \
+          raise BadJoin, 'SketchUp could not join two of the shapes. Make sure they overlap, or move one slightly. ' \
                         'If they are very small, scale everything up first'
         end
         [one, two].each { |e| e.erase! if e.valid? && e != result }
@@ -279,12 +346,72 @@ module JNR
         end
       end
 
+      # A shape that lies wholly inside another is not absorbed by SketchUp. It stays
+      # behind as a second solid, or as a hollow that something else fills.
+      def drop_buried(result)
+        entities = result.definition.entities
+        all = shells(entities)
+        return if all.size < 2
+        still = Geom::Transformation.new
+        parts = all.map { |s| { faces: s, triangles: triangles(s, still), side: signed_volume(s) < 0 ? -1 : 1 } }
+        buried = parts.select do |part|
+          point = part[:triangles][0][:pts][0]
+          around = parts.reject { |o| o.equal?(part) }
+                        .select { |o| inside_solid?(point, o[:triangles]) }.map { |o| o[:side] }.reduce(0, :+)
+          around >= (part[:side] > 0 ? 1 : 2)
+        end
+        return if buried.empty?
+        Joiner.log("join: removing #{buried.size} buried shell(s)")
+        faces = buried.flat_map { |b| b[:faces] }
+        edges = faces.flat_map(&:edges).uniq
+        entities.erase_entities(faces)
+        loose = edges.select { |e| e.valid? && e.faces.empty? }
+        entities.erase_entities(loose) unless loose.empty?
+      end
+
+      # An independent check, whatever the solid tools say: a point must be inside
+      # the result exactly when it was inside one of the originals.
+      def compare(originals, result)
+        joined = triangles(result.definition.entities.grep(Sketchup::Face), result.transformation)
+        random = Random.new(1)
+        count = [60 / originals.size, 12].max
+        originals.each do |own|
+          low, high = point_box(own.flat_map { |t| t[:pts] })
+          count.times do
+            point = (0..2).map { |a| low[a] + (high[a] - low[a]) * random.rand }
+            next if agree?(originals, joined, point, [0])
+            # a ray can graze an edge, so ask in every direction before giving up
+            next if agree?(originals, joined, point, [0, 1, 2])
+            raise BadJoin, 'the joined shape did not match the originals'
+          end
+        end
+      end
+
+      def agree?(originals, joined, point, axes)
+        originals.any? { |o| holds?(o, point, axes) } == holds?(joined, point, axes)
+      end
+
+      # Counts how often a line along an axis leaves the shape. Most axes win.
+      def holds?(faces, point, axes)
+        votes = axes.count do |axis|
+          one, two = [0, 1, 2] - [axis]
+          dir = [0.0, 0.0, 0.0]
+          dir[axis] = 1.0
+          faces.count do |t|
+            low, high = t[:box]
+            high[axis] >= point[axis] && low[one] <= point[one] && high[one] >= point[one] &&
+              low[two] <= point[two] && high[two] >= point[two] && Vec.ray_hits?(point, dir, t[:pts])
+          end.odd?
+        end
+        votes * 2 > axes.size
+      end
+
       # Joined shapes are never bigger than their sum or smaller than the biggest.
       def check(result, volumes)
-        raise Failed, 'the joined shape did not come out solid' unless result.valid? && result.manifold?
+        raise BadJoin, 'the joined shape did not come out solid' unless result.valid? && result.manifold?
         volume = result.volume.abs
         return if volume <= volumes.reduce(0.0, :+) * 1.001 && volume >= volumes.max * 0.999
-        raise Failed, 'the joined shape came out with the wrong volume'
+        raise BadJoin, 'the joined shape came out with the wrong volume'
       end
 
       def swap(source, instance, result)
@@ -293,11 +420,7 @@ module JNR
         olds = source.instances.to_a.dup
         olds.each do |old|
           new = old.parent.entities.add_instance(result.definition, old.transformation * result.transformation)
-          new.name = old.name
-          new.material = old.material
-          new.layer = old.layer
-          new.hidden = old.hidden?
-          Repair.copy_attributes(old, new)
+          dress(new, old)
           replacement = new if old == instance
         end
         raise Failed, 'the original could not be found' unless replacement
@@ -305,6 +428,14 @@ module JNR
         result.erase!
         Joiner.log('join: done')
         replacement
+      end
+
+      def dress(new, old)
+        new.name = old.name
+        new.material = old.material
+        new.layer = old.layer
+        new.hidden = old.hidden?
+        Repair.copy_attributes(old, new)
       end
 
       # ---- crash trail ----------------------------------------------------------

@@ -41,12 +41,15 @@
   .row .actions { margin-top: 5px; }
   footer { padding: 0 12px 14px; text-align: center; color: #6a727c; font-size: 12px; }
   footer a { color: #1f6feb; cursor: pointer; text-decoration: underline; }
+  #busy { display: none; position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(244,245,247,.8); z-index: 9; }
+  #busy div { margin: 40% auto 0; width: 230px; padding: 14px; text-align: center; background: #fff; border: 1px solid #c3c8cf; border-radius: 6px; }
 </style>
 </head>
 <body>
 <header id="head"></header>
 <main id="list"></main>
 <footer id="about"></footer>
+<div id="busy"><div><b>Working&hellip;</b><br>SketchUp may not respond until this is done. Please wait.</div></div>
 <script>
 var selected = 0;
 
@@ -146,6 +149,10 @@ function render(s) {
   if (!s.target) {
     head.innerHTML = back + '<div class="bar">' + btn('Check selection', 'inspect', '', 'primary') +
       btn('Check whole model', 'scan') + btn('Clean model', 'cleanMode') + '</div>' + message;
+    if (s.several > 1) {
+      list.innerHTML = '<div class="empty">' + btn('Join these ' + s.several + ' into one solid', 'joinSelected', '', 'primary') + '</div>';
+      return;
+    }
     list.innerHTML = '<div class="empty">Select one group or component and press <b>Check selection</b>,<br>or press <b>Check whole model</b>.</div>';
     return;
   }
@@ -203,6 +210,24 @@ function render(s) {
   selected = 0;
 }
 
+// Quick actions run at once. Everything else shows a cover that blocks more clicks.
+var QUICK = { focus: 1, toggle: 1, cleanCheck: 1, website: 1 };
+var working = false;
+
+function idle() {
+  working = false;
+  document.getElementById('busy').style.display = 'none';
+}
+
+function run(action, arg) {
+  if (working) return;
+  if (QUICK[action]) { sketchup[action](arg); return; }
+  working = true;
+  document.getElementById('busy').style.display = 'block';
+  // give the cover time to appear before SketchUp gets to work
+  setTimeout(function () { sketchup[action](arg); }, 40);
+}
+
 function select(id) {
   var old = document.getElementById('item' + selected);
   if (old) old.className = '';
@@ -221,11 +246,11 @@ document.addEventListener('click', function (event) {
   var arg = el.getAttribute('data-arg');
   if (action === 'fixSelected') {
     var group = (window.groups || []).filter(function (g) { return g.type === arg; })[0];
-    if (group && group.ids.indexOf(selected) >= 0) sketchup.fix(selected);
+    if (group && group.ids.indexOf(selected) >= 0) run('fix', selected);
     else alert('First click one of the numbers above to pick a problem.');
     return;
   }
-  sketchup[action](arg);
+  run(action, arg);
 });
 
 document.addEventListener('DOMContentLoaded', function () { sketchup.ready(); });

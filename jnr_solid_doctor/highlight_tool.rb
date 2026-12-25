@@ -41,6 +41,10 @@ module JNR
         issues = @session.visible_issues
         selected = @session.selected
         issues.each { |id, issue| draw_issue(view, issue, id == selected) }
+      rescue StandardError => e
+        # a highlight that cannot be drawn must never get in the way of modelling
+        puts "Solid Doctor: #{e.message}" unless @told
+        @told = true
       end
 
       private

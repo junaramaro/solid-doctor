@@ -4,6 +4,10 @@ module JNR
   module SolidDoctor
     # Connects the panel, the 3D overlay and the object being inspected.
     class Session
+      # Faces above which the user is asked first.
+      CHECK_LIMIT = 30_000
+      JOIN_LIMIT = 5000
+
       attr_reader :selected, :model
 
       def initialize
@@ -20,6 +24,10 @@ module JNR
         @checked = Cleaner::OPTIONS.select { |_, o| o[:default] }.keys
         @clean_scope = 'model'
         @preview = {}
+        @busy = false
+        @several = 0 # selected objects that could be joined
+        @own_changes = 0 # how many of the latest changes were made here
+        @agreed = {} # big objects the user has said yes to
       end
 
       # start: :object (the selection), :model (every non-solid object) or :clean.
@@ -27,7 +35,10 @@ module JNR
         @start = start
         if @dialog && @dialog.visible?
           @dialog.bring_to_front
-          open_start
+          guarded do
+            @message = ''
+            open_start
+          end
           return
         end
         @dialog = UI::HtmlDialog.new(
@@ -39,6 +50,14 @@ module JNR
         callbacks
         @dialog.set_on_closed { close }
         @dialog.show
+        crashed = Safety.crash_message
+        UI.messagebox(crashed) if crashed
+      end
+
+      # Called by ChangeWatcher.
+      def model_changed(kind)
+        return if @operating
+        @own_changes = kind == :undo ? [@own_changes - 1, 0].max : 0
       end
 
       def visible_issues
@@ -59,15 +78,23 @@ module JNR
         @scan_run += 1 # stops a scan that is still running
         model = Sketchup.active_model
         open_path = model.active_path || []
-        picked = model.selection.to_a.select { |e| instance?(e) }
+        chosen = model.selection.to_a
+        @several = 0
+        picked = chosen.select { |e| instance?(e) }
         if picked.size == 1
           target(open_path + picked)
         elsif !open_path.empty?
           target(open_path)
         elsif picked.size > 1
           target([])
-          @message = 'Select just one group or component.'
-        elsif !(@instance && @instance.valid?)
+          @several = picked.size
+          @message = "You selected #{picked.size} objects. Join them into one solid, or select only one to check it."
+        elsif !chosen.empty?
+          target([])
+          @message = 'That is not a group or component yet. Right-click it, choose Make Group, then press Check selection.'
+        elsif @instance && @instance.valid?
+          @message = "Nothing is selected, so this still shows #{Scanner.name_of(@instance)}."
+        else
           target([])
         end
         refresh
@@ -86,6 +113,7 @@ module JNR
       def follow_model
         now = Sketchup.active_model
         return false unless now
+        watch(now) unless @model == now
         if @model && @model != now
           @issues = {}
           @drawables = {}
@@ -96,9 +124,27 @@ module JNR
           @view = :object
           target([])
           @message = 'You switched to another model. Select an object and press Check selection.'
+          @message_shown = false
         end
         @model = now
         true
+      end
+
+      def watch(model)
+        stop_watching
+        @own_changes = 0
+        @agreed = {}
+        @watcher = ChangeWatcher.new(self)
+        @watched = model
+        model.add_observer(@watcher)
+      end
+
+      def stop_watching
+        @watched.remove_observer(@watcher) if @watched && @watcher
+      rescue StandardError
+        nil # that model is closed already
+      ensure
+        @watched = @watcher = nil
       end
 
       def open_start
@@ -106,6 +152,7 @@ module JNR
         case @start
         when :model then scan_model
         when :clean then clean_view
+        when :join then join_selection
         else inspect_selection
         end
       end
@@ -123,6 +170,7 @@ module JNR
         on('fixType') { |type| fix_type(type.to_sym) }
         on('fixAll') { fix_all }
         on('combine') { combine }
+        on('joinSelected') { join_selection }
         on('toggle') do |type|
           @hidden[type.to_sym] = !@hidden[type.to_sym]
           Sketchup.active_model.active_view.invalidate
@@ -142,17 +190,72 @@ module JNR
         end
         on('cleanRun') { clean_run }
         on('website') { UI.openURL(WEBSITE) }
-        on('undo') do
-          Sketchup.undo
-          UI.start_timer(0.1, false) do
-            next unless follow_model
-            case @view
-            when :model then scan_model
-            when :clean then clean_view
-            else refresh
-            end
+        on('undo') { undo }
+      end
+
+      def undo
+        if @own_changes.zero?
+          question = "The last change was not made by Solid Doctor, so this could undo your own work.\n\nUndo it anyway?"
+          return push unless UI.messagebox(question, MB_YESNO) == IDYES
+        end
+        Sketchup.undo
+        later(0.1) do
+          case @view
+          when :model then scan_model
+          when :clean then clean_view
+          else refresh
           end
         end
+      end
+
+      # ---- running things safely -------------------------------------------------
+
+      # One thing at a time: a second click, or a timer that fires while a question
+      # is open, must not start anything.
+      def guarded
+        return if @busy
+        @busy = true
+        begin
+          yield if follow_model
+        rescue StandardError => e
+          puts "Solid Doctor: #{e.class}: #{e.message}", (e.backtrace || []).first(10)
+          Joiner.log("error: #{e.class}: #{e.message}")
+          @message = "Something went wrong, and nothing more was changed: #{e.message}"
+          push
+        ensure
+          @busy = false
+          js('idle()')
+        end
+      end
+
+      # SketchUp can fire a timer again while a dialog is open, hence done.
+      def later(seconds, &block)
+        done = false
+        UI.start_timer(seconds, false) do
+          unless done
+            done = true
+            @busy ? later(0.3, &block) : guarded(&block)
+          end
+        end
+      end
+
+      def face_count(entities, seen = {})
+        entities.grep(Sketchup::Face).size + Repair.nested(entities).map do |e|
+          next 0 if seen[e.definition]
+          seen[e.definition] = true
+          face_count(e.definition.entities, seen)
+        end.reduce(0, :+)
+      end
+
+      # Asks before anything that will make SketchUp hang for a while. Asks once.
+      def patient?(entities, limit, what)
+        faces = entities.is_a?(Integer) ? entities : face_count(entities)
+        return true if faces <= limit
+        key = [what, entities.is_a?(Integer) ? faces : entities.object_id]
+        return true if @agreed[key]
+        question = "This has #{faces} faces. #{what} it can take a minute or more, longer on a slow computer. " \
+                   "SketchUp will not respond until it is done.\n\nContinue?"
+        @agreed[key] = UI.messagebox(question, MB_YESNO) == IDYES
       end
 
       # ---- cleaning ------------------------------------------------------------
@@ -168,6 +271,10 @@ module JNR
         selection = clean_selection
         # world positions are only reliable with no group open for editing
         model.active_path = nil if model.active_path && model.respond_to?(:active_path=)
+        unless patient?(model.entities, CHECK_LIMIT * 2, 'Looking through')
+          @message = 'Nothing was looked at. Choose Selection only to clean one part.'
+          selection = @clean_scope == 'selection' ? selection : []
+        end
         @view = :clean
         @scan_run += 1
         clear_highlights
@@ -178,7 +285,7 @@ module JNR
             points: [], dashed: false
           }
         end
-        if selection && selection.empty?
+        if selection && selection.empty? && @message.empty?
           @message = 'Select one or more groups or components, then press Look again.'
         end
         @tool_used = true
@@ -198,7 +305,9 @@ module JNR
         where = selection ? 'the selected objects' : 'the whole model'
         return push unless UI.messagebox("Clean #{where}?\n\n#{list}\n\nOne Undo takes it all back.", MB_YESNO) == IDYES
 
-        counts, skipped = Cleaner.clean(model, choices, selection)
+        counts, skipped = Safety.protect(model, 'Clean model') do
+          own_change { Cleaner.clean(model, choices, selection) }
+        end
         done = counts.reject { |_, n| n.zero? }
                      .map { |k, n| "#{n} #{Cleaner::OPTIONS[k][:title].downcase}" }.join(', ')
         note = done.empty? ? 'Nothing needed changing.' : "Cleaned: #{done}. Undo takes it back."
@@ -224,17 +333,9 @@ module JNR
 
       def on(name)
         @dialog.add_action_callback(name) do |_, *args|
-          begin
-            @message = ''
-            if follow_model
-              # these start afresh, so there is nothing to explain
-              @message = '' if %w[ready inspect scan cleanMode].include?(name)
-              yield(*args)
-            end
-          rescue StandardError => e
-            puts "Solid Doctor: #{e.class}: #{e.message}", e.backtrace.first(10)
-            @message = "Something went wrong: #{e.message}"
-            push
+          guarded do
+            @message = '' if @message_shown || %w[ready inspect scan cleanMode].include?(name)
+            yield(*args)
           end
           # SketchUp 2027 sends the result on to the panel, which needs none
           nil
@@ -249,6 +350,7 @@ module JNR
         @scan = nil
         @scan_run += 1
         Sketchup.active_model.select_tool(nil) if @tool_used && Sketchup.active_model
+        stop_watching
         @model = nil
       end
 
@@ -272,6 +374,10 @@ module JNR
         @drawables = {}
         @selected = nil
         target([]) unless @path.all?(&:valid?)
+        if @instance && !patient?(definition.entities, CHECK_LIMIT, 'Checking')
+          target([])
+          @message = 'Not checked.'
+        end
         if @instance
           transform = world_transform
           Analyzer.new(definition.entities).run.each_with_index do |issue, i|
@@ -313,7 +419,7 @@ module JNR
           index += 1
         end
         push
-        UI.start_timer(0.05, false) { examine_next(run, index) } if index < @scan.rows.size
+        later(0.05) { examine_next(run, index) } if index < @scan.rows.size
       end
 
       def back_to_list
@@ -419,6 +525,7 @@ module JNR
         return unless @dialog
         js("about(#{JSON.generate(version: VERSION, author: AUTHOR)})")
         js("render(#{JSON.generate(state)})")
+        @message_shown = true
       end
 
       def js(script)
@@ -446,7 +553,7 @@ module JNR
         return clean_state if @view == :clean
         return model_state if @view == :model && @scan
         unless @instance && @instance.valid?
-          return { target: nil, message: @message, hasList: !@scan.nil? }
+          return { target: nil, message: @message, hasList: !@scan.nil?, several: @several }
         end
         d = definition
         solid = @instance.respond_to?(:manifold?) ? @instance.manifold? : @issues.empty?
@@ -566,6 +673,9 @@ module JNR
       def repair_all(name, join: false)
         model = Sketchup.active_model
         if join
+          unless patient?(definition.entities, JOIN_LIMIT, 'Joining')
+            raise Joiner::Failed, 'you chose not to join it now'
+          end
           close_groups(model)
           # nothing may still point at the object while it is replaced
           clear_highlights
@@ -573,11 +683,13 @@ module JNR
         end
         Joiner.log("#{name} (SketchUp #{Sketchup.version})")
         joined = nil
-        count = operation(name) do
-          done = Repair.fix_all(definition.entities, definition.instances)
-          Joiner.log("repairs made: #{done}")
-          joined = Joiner.join(model, @instance) if join
-          done + (join ? 1 : 0)
+        count = Safety.protect(model, name) do
+          operation(name) do
+            done = Repair.fix_all(definition.entities, definition.instances)
+            Joiner.log("repairs made: #{done}")
+            joined = Joiner.join(model, @instance) if join
+            done + (join ? 1 : 0)
+          end
         end
         Joiner.log('finished')
         target(@path[0..-2] + [joined]) if joined
@@ -589,6 +701,48 @@ module JNR
         return unless model.active_path
         model.active_path = nil if model.respond_to?(:active_path=)
         raise Joiner::Failed, 'close the open group first (press Esc outside it)' if model.active_path
+      end
+
+      # From the toolbar or menu: joins the selected objects, or what is inside the
+      # one that is selected.
+      def join_selection
+        model = Sketchup.active_model
+        picked = model.selection.to_a.select { |e| instance?(e) }
+        inspect_selection
+        if picked.size > 1
+          join_several(model, picked)
+        elsif picked.size == 1 && @issues.values.any? { |i| [:nested, :crossing].include?(i.type) }
+          combine
+        elsif @instance && picked.size == 1
+          @message = 'This is one shape already, so there is nothing to join. Select two or more solids.'
+          push
+        else
+          target([])
+          @message = 'Select two or more solids first, or one group that holds them.'
+          refresh
+        end
+      end
+
+      def join_several(model, picked)
+        faces = picked.map { |i| face_count(i.definition.entities) }.reduce(0, :+)
+        raise Joiner::Failed, 'you chose not to join them now' unless patient?(faces, JOIN_LIMIT, 'Joining')
+        outer = (model.active_path || []).to_a
+        close_groups(model)
+        clear_highlights
+        model.selection.clear
+        joined = nil
+        Safety.protect(model, 'Join') do
+          operation('Solid Doctor: Join') { joined = Joiner.join_several(model, picked) }
+        end
+        @several = 0
+        target(outer + [joined])
+        model.selection.add(joined) if outer.empty?
+        @message = "Joined #{picked.size} objects into one solid. Ctrl+Z undoes it."
+        refresh
+      rescue Joiner::Failed => e
+        picked.each { |i| model.selection.add(i) if i.valid? } unless model.active_path || !outer.to_a.empty?
+        @message = "Nothing changed: #{e.message}."
+        refresh
       end
 
       # Merge every group and component inside this object into one solid.
@@ -622,13 +776,34 @@ module JNR
 
       def operation(name)
         model = Sketchup.active_model
-        model.start_operation(name, true)
+        own_change do
+          begin
+            model.start_operation(name, true)
+            result = yield
+            model.commit_operation
+            result
+          rescue StandardError
+            model.abort_operation
+            raise
+          end
+        end
+      end
+
+      # A repair that found nothing to do must not count, or Undo would go too far.
+      def changed?(result)
+        result = result.first.values.reduce(0, :+) if result.is_a?(Array) && result.first.is_a?(Hash)
+        result != 0
+      end
+
+      # Counts a change as this extension's own, so Undo knows it may take it back.
+      def own_change
+        before = @own_changes
+        @operating = true
         result = yield
-        model.commit_operation
+        @own_changes = before + 1 if changed?(result)
         result
-      rescue StandardError
-        model.abort_operation
-        raise
+      ensure
+        @operating = false
       end
 
       def make_unique

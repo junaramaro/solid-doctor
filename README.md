@@ -13,10 +13,18 @@ model, and repairs it.
 - **Fix all** repairs what can be repaired without guessing. One Undo reverses it.
 - **Combine into one solid** joins the groups inside an object, or shapes that
   overlap, using SketchUp's own solid tools.
+- **Join into One Solid** does the same for separate objects: select two or more
+  solids and press the button.
 - **Check Whole Model** finds every object that needs repair.
 - **Clean Model** removes leftover lines and faces.
 - **About Solid Doctor** shows the version and author. They are also at the bottom
   of the panel.
+
+### The toolbar
+
+Check Selection, Check Whole Model, Join into One Solid and Clean Model each have a
+button. If you don't see them, turn on **View > Toolbars > Solid Doctor**. You can also
+give each one a keyboard shortcut in SketchUp's preferences.
 
 ### The panel
 
@@ -31,7 +39,7 @@ here with sample problems.
 
 ## Install
 
-1. Download `dist/jnr_solid_doctor_1.4.3.rbz`.
+1. Download `dist/jnr_solid_doctor_1.4.4.rbz`.
 2. In SketchUp, open **Extension Manager > Install Extension** and choose the file.
 3. Restart SketchUp and open **Extensions > Solid Doctor**.
 
@@ -42,11 +50,14 @@ Needs SketchUp 2017 or newer.
 
 ## Good to know
 
-- Save your model first, or try it on a copy. Repairs delete and replace geometry.
+- Before a big repair, unsaved work is copied to your temp folder. If SketchUp crashes,
+  Solid Doctor tells you where that copy is the next time you open it. Copies are
+  removed after 7 days, so still save your model yourself.
+- Undo asks first when the last change was not made by Solid Doctor.
 - Joining uses Union in SketchUp Pro and Outer Shell otherwise. Hollows are
   kept, but joining into a hollow needs Pro.
 - A joined object comes back as a new group, even if it was a component.
-- Stress tested in SketchUp Pro 2020 (version 1.4.3). Version 1.4.1 was confirmed in
+- Stress tested in SketchUp Pro 2020 (version 1.4.4). Version 1.4.1 was confirmed in
   SketchUp 2027. Other versions have not been confirmed.
 
 ## For developers
