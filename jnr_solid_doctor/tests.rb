@@ -19,6 +19,9 @@ module JNR
           'clean box' => [{ faces: box }, {}, 1000.0],
           'box with a hollow inside' => [{ faces: box + cavity }, {}, 936.0],
           'very thin plate' => [{ faces: box_faces([0, 0, 0], [10, 10, 0.002]) }, {}, 0.2],
+          'two boxes touching at a corner' =>
+            [{ faces: box + box_faces([10, 10, 10], [20, 20, 20]) }, { corner: 1 }, nil],
+          'box buried in a box' => [{ faces: box + box_faces([3, 3, 3], [7, 7, 7]) }, { buried: 1 }, nil],
           'missing face' => [{ faces: box[0..-2] }, { hole: 1 }, 1000.0],
           'flap' => [{ faces: box + [flap] }, { flap: 1 }, 1000.0],
           # right[4] is the x = 10 side, the partition both halves share
@@ -66,6 +69,7 @@ module JNR
           results << check('combine groups into one solid') { try_combine(model) }
           results << check('join separate objects') { try_several(model) }
           results << check('one shape wholly inside another') { try_buried(model) }
+          results << check('join one that is inside out') { try_inside_out(model) }
           results << check('nested group') { try_nested(model) }
           results << check('a failed check does not stop a scan') { try_failure }
         ensure
@@ -216,6 +220,15 @@ module JNR
                                     box_faces([8, 8, 8], [15, 15, 30]))
         joined = act(model) { Joiner.join(model, group) }
         joined?(joined) || ((joined.volume - 8490).abs > 0.01 ? "volume is #{joined.volume}, expected 8490" : nil)
+      end
+
+      # One box inside out, one with a single face the wrong way round.
+      def try_inside_out(model)
+        one = build(model, faces: box_faces([0, 0, 0], [10, 10, 10]).map(&:reverse))
+        faces = box_faces([5, 5, 5], [15, 15, 15])
+        two = build(model, faces: [faces[0].reverse] + faces[1..-1])
+        joined = act(model) { Joiner.join_several(model, [one, two]) }
+        joined?(joined) || ((joined.volume - 1875).abs > 0.01 ? "volume is #{joined.volume}, expected 1875" : nil)
       end
 
       def joined?(group)

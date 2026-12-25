@@ -807,6 +807,7 @@ module JNR
         shells = groups.map { |g| trace(g) }
         reversed = []
         internal = []
+        buried = []
         shells.each_with_index do |shell, gi|
           next unless shell
           around = depth(gi, shells, crossing_partners(gi, groups))
@@ -814,6 +815,12 @@ module JNR
           # shell inside can be a hollow or a buried solid. Only the way it faces
           # now tells which, so believe that.
           cavity = @crossing_pairs.empty? ? around.odd? : around > 0 && faces_inward?(groups[gi], shell)
+          if cavity && @crossing_pairs.empty? && faces_outward?(groups[gi], shell)
+            # not some reversed faces but a whole shape, so it is not for us to say
+            groups[gi].each { |fi| @expected[fi] = true }
+            buried << groups[gi].select { |fi| @faces[fi].ref }
+            next
+          end
           groups[gi].each do |fi|
             front = shell[:outside].include?(fi * 2)
             back = shell[:outside].include?(fi * 2 + 1)
@@ -833,6 +840,8 @@ module JNR
         inner = Set.new(internal)
         connected_subsets(internal).each { |g| face_issue(:internal, g) }
         connected_subsets(reversed).each { |g| face_issue(:reversed, g) }
+        buried.each { |g| face_issue(:buried, g) }
+        find_corners
         find_pinches(inner)
         orient_holes(holes, inner)
       end
@@ -929,6 +938,50 @@ module JNR
         inward * 2 > group.size
       end
 
+      def faces_outward?(group, shell)
+        group.all? { |fi| shell[:outside].include?(fi * 2) && !shell[:outside].include?(fi * 2 + 1) }
+      end
+
+      # Points where parts meet without sharing an edge there. Around an ordinary
+      # corner you can walk from face to face, over the edges, and reach them all.
+      def find_corners
+        at = Hash.new { |h, k| h[k] = [] }
+        skip = Set.new # open or branching edges are reported as something else
+        @edges.each do |k, e|
+          uses = alive_uses(e)
+          next if uses.empty?
+          (skip << e.a << e.b) && next unless uses.size == 2
+          at[e.a] << [k, uses[0][0], uses[1][0]]
+          at[e.b] << [k, uses[0][0], uses[1][0]]
+        end
+        at.each do |vertex, edges|
+          # two separate rounds of faces need at least six edges
+          next if edges.size < 6 || skip.include?(vertex)
+          next if one_round?(edges)
+          refs = edges.map { |k, _, _| @edges[k].ref }.compact
+          lines = edges.map { |k, _, _| segment(@edges[k]) }
+          @issues << Issue.new(:corner, refs, lines, [], @pos[vertex])
+        end
+      end
+
+      def one_round?(edges)
+        next_to = Hash.new { |h, k| h[k] = [] }
+        edges.each do |_, one, two|
+          next_to[one] << two
+          next_to[two] << one
+        end
+        seen = { edges[0][1] => true }
+        stack = [edges[0][1]]
+        until stack.empty?
+          next_to[stack.pop].each do |f|
+            next if seen[f]
+            seen[f] = true
+            stack << f
+          end
+        end
+        seen.size == next_to.size
+      end
+
       # How many other shells surround this one (odd = it is a hollow cavity).
       # Shells in skip cross it, so they do not surround it.
       def depth(index, shells, skip = [])
@@ -938,6 +991,9 @@ module JNR
         count = 0
         shells.each_with_index do |other, i|
           next if i == index || other.nil? || skip.include?(i)
+          # a shape can only surround what is inside its box
+          other[:box] ||= box_of(other[:faces].flat_map { |fi| @faces[fi].loops[0] }.uniq.map { |v| @pos[v] })
+          next unless boxes_meet?(other[:box], [p, p])
           hits = 0
           other[:faces].each do |fi|
             next unless other[:outside].include?(fi * 2) ^ other[:outside].include?(fi * 2 + 1)

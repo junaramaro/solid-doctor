@@ -36,11 +36,20 @@ module JNR
         @session.select(best[1]) if best
       end
 
+      # The most that is drawn at once, so that orbiting stays smooth on a slow
+      # computer. The selected problem always comes first.
+      MAX_SHAPES = 4000
+
       def draw(view)
         return unless view.model == @session.model
         issues = @session.visible_issues
         selected = @session.selected
-        issues.each { |id, issue| draw_issue(view, issue, id == selected) }
+        key = view_key(view, issues, selected)
+        unless key == @key
+          @screen = project(view, issues, selected)
+          @key = key
+        end
+        @screen.each { |look, layer| draw_layer(view, look, layer) }
       rescue StandardError => e
         # a highlight that cannot be drawn must never get in the way of modelling
         puts "Solid Doctor: #{e.message}" unless @told
@@ -49,28 +58,53 @@ module JNR
 
       private
 
-      def draw_issue(view, issue, selected)
-        r, g, b = issue[:color]
-        view.drawing_color = Sketchup::Color.new(r, g, b, selected ? 150 : 70)
-        triangles = []
-        issue[:polys].each do |poly|
-          next unless poly.all? { |p| in_front?(view, p) }
-          screen = poly.map { |p| view.screen_coords(p) }
-          (1...screen.size - 1).each { |i| triangles.push(screen[0], screen[i], screen[i + 1]) }
-        end
-        view.draw2d(GL_TRIANGLES, triangles) unless triangles.empty?
+      # Changes whenever something would end up elsewhere on the screen.
+      def view_key(view, issues, selected)
+        c = view.camera
+        [c.eye.to_a, c.target.to_a, c.up.to_a, c.perspective?, c.perspective? ? c.fov : c.height,
+         view.vpwidth, view.vpheight, selected, issues.values.map(&:object_id)]
+      end
 
-        lines = []
-        issue[:lines].each do |a, c|
-          lines.push(view.screen_coords(a), view.screen_coords(c)) if in_front?(view, a) && in_front?(view, c)
+      # Works out the screen positions once, not on every redraw. Everything that
+      # looks the same is put together, because a thousand small drawing calls are
+      # far slower than one big one.
+      def project(view, issues, selected)
+        left = MAX_SHAPES
+        layers = {}
+        first, rest = issues.partition { |id, _| id == selected }
+        (first + rest).each do |id, issue|
+          break if left <= 0
+          chosen = id == selected
+          layer = layers[[chosen, issue[:color], issue[:dashed]]] ||= { triangles: [], lines: [], points: [] }
+          polys = issue[:polys].first(left)
+          left -= polys.size
+          edges = issue[:lines].first(left)
+          left -= edges.size
+          polys.each do |poly|
+            next unless poly.all? { |p| in_front?(view, p) }
+            screen = poly.map { |p| view.screen_coords(p) }
+            (1...screen.size - 1).each { |i| layer[:triangles].push(screen[0], screen[i], screen[i + 1]) }
+          end
+          edges.each do |a, b|
+            next unless in_front?(view, a) && in_front?(view, b)
+            layer[:lines].push(view.screen_coords(a), view.screen_coords(b))
+          end
+          layer[:points].concat(issue[:points])
         end
-        return if lines.empty?
+        layers.to_a.reverse
+      end
+
+      def draw_layer(view, look, layer)
+        chosen, (r, g, b), dashed = look
+        view.drawing_color = Sketchup::Color.new(r, g, b, chosen ? 150 : 70)
+        view.draw2d(GL_TRIANGLES, layer[:triangles]) unless layer[:triangles].empty?
+        solid = Sketchup::Color.new(r, g, b)
         # dashed = a line that would be drawn, not one that exists yet
-        view.line_stipple = issue[:dashed] ? '_' : ''
-        view.line_width = selected ? 7 : 3
-        view.drawing_color = Sketchup::Color.new(r, g, b)
-        view.draw2d(GL_LINES, lines)
-        view.draw_points(issue[:points], selected ? 12 : 7, 2, Sketchup::Color.new(r, g, b)) unless issue[:points].empty?
+        view.line_stipple = dashed ? '_' : ''
+        view.line_width = chosen ? 7 : 3
+        view.drawing_color = solid
+        view.draw2d(GL_LINES, layer[:lines]) unless layer[:lines].empty?
+        view.draw_points(layer[:points], chosen ? 12 : 7, 2, solid) unless layer[:points].empty?
       end
 
       def in_front?(view, point)

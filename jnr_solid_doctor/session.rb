@@ -26,7 +26,7 @@ module JNR
         @preview = {}
         @busy = false
         @several = 0 # selected objects that could be joined
-        @own_changes = 0 # how many of the latest changes were made here
+        @marks = [] # how the model looked after each of the latest changes made here
         @agreed = {} # big objects the user has said yes to
       end
 
@@ -46,7 +46,7 @@ module JNR
           width: 400, height: 640, min_width: 320, min_height: 360,
           style: UI::HtmlDialog::STYLE_DIALOG, resizable: true
         )
-        @dialog.set_file(File.join(__dir__, 'panel.html'))
+        @dialog.set_file(File.join(DIR, 'panel.html'))
         callbacks
         @dialog.set_on_closed { close }
         @dialog.show
@@ -57,7 +57,7 @@ module JNR
       # Called by ChangeWatcher.
       def model_changed(kind)
         return if @operating
-        @own_changes = kind == :undo ? [@own_changes - 1, 0].max : 0
+        kind == :undo ? @marks.pop : @marks.clear
       end
 
       def visible_issues
@@ -132,7 +132,8 @@ module JNR
 
       def watch(model)
         stop_watching
-        @own_changes = 0
+        @marks = []
+        @operating = false
         @agreed = {}
         @watcher = ChangeWatcher.new(self)
         @watched = model
@@ -194,18 +195,34 @@ module JNR
       end
 
       def undo
-        if @own_changes.zero?
+        unless last_change_ours?
           question = "The last change was not made by Solid Doctor, so this could undo your own work.\n\nUndo it anyway?"
           return push unless UI.messagebox(question, MB_YESNO) == IDYES
         end
+        @marks.pop
+        @operating = true # what SketchUp reports about this undo is not news
         Sketchup.undo
         later(0.1) do
+          @operating = false
           case @view
           when :model then scan_model
           when :clean then clean_view
           else refresh
           end
         end
+      end
+
+      # SketchUp reports changes made by others, but not every version reports all of
+      # them. So the model must also still look the way it was left.
+      def last_change_ours?
+        !@marks.empty? && @marks.last == fingerprint
+      end
+
+      def fingerprint
+        m = Sketchup.active_model
+        box = m.bounds
+        [m.entities.length, m.definitions.length, m.materials.length, m.layers.length,
+         box.empty? ? nil : [box.min.to_a, box.max.to_a].flatten.map { |c| c.to_f.round(3) }]
       end
 
       # ---- running things safely -------------------------------------------------
@@ -418,8 +435,12 @@ module JNR
           Scanner.examine(@scan.rows[index])
           index += 1
         end
-        push
-        later(0.05) { examine_next(run, index) } if index < @scan.rows.size
+        # drawing the list takes time too, so do that about once a second
+        if index >= @scan.rows.size || @pushed_at.nil? || Time.now - @pushed_at > 1
+          push
+          @pushed_at = Time.now
+        end
+        later(0.08) { examine_next(run, index) } if index < @scan.rows.size
       end
 
       def back_to_list
@@ -514,7 +535,7 @@ module JNR
           polys: issue.polys.map { |poly| poly.map { |p| world.call(p) } },
           dashed: [:gap, :crossing].include?(issue.type),
           points: case issue.type
-                  when :split then [world.call(issue.data)]
+                  when :split, :corner then [world.call(issue.data)]
                   when :gap then issue.data.map { |p| world.call(p) }
                   else []
                   end
@@ -524,8 +545,23 @@ module JNR
       def push
         return unless @dialog
         js("about(#{JSON.generate(version: VERSION, author: AUTHOR)})")
-        js("render(#{JSON.generate(state)})")
+        js("render(#{safe_json(state)})")
         @message_shown = true
+      end
+
+      # Names can hold anything. Broken text would stop the JSON, and these two line
+      # breaks would stop the script in the older browser of older SketchUps.
+      def safe_json(data)
+        JSON.generate(clean(data)).gsub("\u2028", '\\u2028').gsub("\u2029", '\\u2029')
+      end
+
+      def clean(data)
+        case data
+        when String then data.encode('UTF-8', invalid: :replace, undef: :replace).scrub('?')
+        when Array then data.map { |x| clean(x) }
+        when Hash then data.map { |k, v| [k, clean(v)] }.to_h
+        else data
+        end
       end
 
       def js(script)
@@ -711,7 +747,7 @@ module JNR
         inspect_selection
         if picked.size > 1
           join_several(model, picked)
-        elsif picked.size == 1 && @issues.values.any? { |i| [:nested, :crossing].include?(i.type) }
+        elsif picked.size == 1 && @issues.values.any? { |i| [:nested, :crossing, :buried].include?(i.type) }
           combine
         elsif @instance && picked.size == 1
           @message = 'This is one shape already, so there is nothing to join. Select two or more solids.'
@@ -797,10 +833,9 @@ module JNR
 
       # Counts a change as this extension's own, so Undo knows it may take it back.
       def own_change
-        before = @own_changes
         @operating = true
         result = yield
-        @own_changes = before + 1 if changed?(result)
+        @marks << fingerprint if changed?(result)
         result
       ensure
         @operating = false

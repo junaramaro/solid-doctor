@@ -36,7 +36,7 @@ module JNR
             when :flap, :internal then erase_faces(entities, issue)
             when :stray then erase_stray(entities, issue)
             when :hole then fill_hole(entities, issue)
-            when :reversed then reverse(issue)
+            when :reversed, :buried then reverse(issue)
             when :split then split_edge(issue)
             when :seam then weld(entities, issue)
             when :gap then bridge(entities, issue)
@@ -163,7 +163,13 @@ module JNR
       end
 
       def reverse(issue)
-        issue.entities.select(&:valid?).each do |face|
+        turn(issue.entities.select(&:valid?))
+        true
+      end
+
+      # Reverses faces but keeps what can be seen on the outside.
+      def turn(faces)
+        faces.each do |face|
           front = face.material
           back = face.back_material
           front_uv = uv_samples(face, front, true)

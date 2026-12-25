@@ -82,12 +82,26 @@ module JNR
         fix: 'Flips only this face and keeps the visible material on the outside.',
         manual: 'Right-click the face > Reverse Faces.'
       },
+      buried: {
+        title: 'Shape buried inside another', color: [0, 120, 110], order: 6.5, fixable: true, preview: true,
+        what: 'A closed shape lies completely inside another one.',
+        why: 'SketchUp calls it solid but counts the inside twice. Printers and other software may fill it, hollow it or refuse it.',
+        fix: 'Only you know which is right. "Make it hollow" leaves an empty space there. "Fill it in" removes the inner shape. "Fix all" does neither.',
+        manual: 'For a hollow, select the inner faces and use Reverse Faces. To fill it, select the inner shape and delete it.'
+      },
       pinch: {
         title: 'Shared edge between volumes', color: [215, 175, 0], order: 8, fixable: false,
         what: 'Two separate volumes touch along one edge (four or more faces meet there).',
         why: 'An edge of a solid can belong to only two faces.',
         fix: 'Needs a design decision, so it is not changed automatically.',
         manual: 'Split into two groups, or move one part slightly so they overlap or separate.'
+      },
+      corner: {
+        title: 'Touching at one corner only', color: [170, 120, 0], order: 8.5, fixable: false,
+        what: 'Two parts meet in a single point, with nothing else holding them together.',
+        why: 'SketchUp may call it solid, but there is no real connection. Printers and other software may refuse it.',
+        fix: 'Needs a design decision, so it is not changed automatically.',
+        manual: 'Move one part so they overlap or separate clearly, or make them two groups.'
       },
       image: {
         title: 'Image inside the object', color: [120, 120, 120], order: 9, fixable: false,

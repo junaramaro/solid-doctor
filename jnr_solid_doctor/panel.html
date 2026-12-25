@@ -199,6 +199,8 @@ function render(s) {
     if (g.type === 'nested') {
       html += '<div class="actions">' + btn('Move them out', 'fixType', g.type) +
         btn('Combine into one solid', 'combine', '', 'primary') + '</div>';
+    } else if (g.type === 'buried') {
+      html += '<div class="actions">' + btn('Make it hollow', 'fixType', g.type) + ' ' + btn('Fill it in', 'combine') + '</div>';
     } else if (g.fixable) {
       html += '<div class="actions">' + btn('Fix selected', 'fixSelected', g.type) +
         btn(g.ids.length > 1 ? 'Fix all ' + g.ids.length : 'Fix', 'fixType', g.type, 'primary') + '</div>';

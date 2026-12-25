@@ -19,7 +19,7 @@ module JNR
       def protect(model, name)
         note = file('running', 'json')
         copy = backup(model)
-        write(note, JSON.generate(name: name, copy: copy, time: Time.now.to_i))
+        write(note, name, copy)
         yield
       ensure
         remove(note)
@@ -31,8 +31,11 @@ module JNR
         return model.path if !model.path.to_s.empty? && !model.modified?
         path = file('backup', 'skp')
         same = @backed_up == model.path.to_s && File.exist?(path)
-        return path if same && Time.now - File.mtime(path) < BACKUP_EVERY
+        return path if same && Time.now - File.mtime(path) < (@every || BACKUP_EVERY)
+        started = Time.now
         done = model.save_copy(path)
+        # on a slow disk or with a big model, do it less often
+        @every = [BACKUP_EVERY, (Time.now - started) * 100].max
         @backed_up = done ? model.path.to_s : nil
         Joiner.log("backup #{done ? 'made' : 'failed'}")
         done ? path : nil
@@ -46,7 +49,7 @@ module JNR
         tidy
         found = Dir.glob(file('running', 'json', '*')).map do |note|
           next if running?(note[/_(\d+)\.json\z/, 1].to_i)
-          data = JSON.parse(File.read(note))
+          data = JSON.parse(File.read(note, encoding: 'UTF-8'))
           remove(note)
           data
         end.compact.max_by { |d| d['time'].to_i }
@@ -78,9 +81,12 @@ module JNR
         end
       end
 
-      def write(path, text)
-        File.open(path, 'w') { |f| f.write(text) }
-      rescue SystemCallError
+      # Never lets a repair fail just because the note could not be written.
+      def write(path, name, copy)
+        copy = copy.dup.force_encoding('UTF-8').scrub('?') if copy
+        text = JSON.generate(name: name, copy: copy, time: Time.now.to_i)
+        File.open(path, 'w:UTF-8') { |f| f.write(text) }
+      rescue StandardError
         nil
       end
 

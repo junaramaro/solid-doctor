@@ -161,8 +161,8 @@ module JNR
         (0..2).all? { |a| small[0][a] > big[0][a] && small[1][a] < big[1][a] }
       end
 
-      def signed_volume(faces)
-        origin = faces[0].vertices[0].position.to_a
+      def signed_volume(faces, from = faces[0])
+        origin = from.vertices[0].position.to_a
         faces.map do |f|
           f.area * Vec.dot(Vec.sub(f.vertices[0].position.to_a, origin), f.normal.to_a) / 3.0
         end.reduce(0.0, :+)
@@ -186,7 +186,41 @@ module JNR
           entities.grep(Sketchup::Face).each { |f| f.material = piece.material if f.material.nil? }
         end
         raise Failed, "\"#{piece.name}\" is not solid itself. Fix it first" unless copy.manifold?
+        face_outward(entities)
         copy
+      end
+
+      # The solid tools go by which way faces point. So in the copy every shape faces
+      # out and every hollow faces in, whatever the original was like.
+      def face_outward(entities)
+        all = shells(entities)
+        boxes = all.map { |s| box(s) }
+        all.each_with_index do |shell, i|
+          hollow = signed_volume(shell) < 0 && boxes.each_index.any? { |j| j != i && inside?(boxes[i], boxes[j]) }
+          sides = agreeing_sides(shell)
+          volume = shell.map { |f| sides[f] * signed_volume([f], shell[0]) }.reduce(0.0, :+)
+          wrong = (volume < 0) == hollow ? -1 : 1
+          faces = shell.select { |f| sides[f] == wrong }
+          Repair.turn(faces) unless faces.empty?
+        end
+      end
+
+      # For every face 1, or -1 if it must be turned to agree with the first.
+      def agreeing_sides(shell)
+        sides = { shell[0] => 1 }
+        queue = [shell[0]]
+        until queue.empty?
+          face = queue.pop
+          face.edges.each do |e|
+            e.faces.each do |other|
+              next if sides.key?(other)
+              sides[other] = e.reversed_in?(face) == e.reversed_in?(other) ? -sides[face] : sides[face]
+              queue << other
+            end
+          end
+        end
+        sides.default = 1
+        sides
       end
 
       # Always goes on with a solid that reaches what has been joined so far.
@@ -446,8 +480,8 @@ module JNR
       def log(text)
         File.delete(LOG) if File.exist?(LOG) && File.size(LOG) > 200_000
         File.open(LOG, 'a') { |f| f.puts("#{Time.now.strftime('%Y-%m-%d %H:%M:%S')} #{text}") }
-      rescue SystemCallError
-        nil
+      rescue StandardError
+        nil # a note in the log is never worth failing for
       end
     end
   end

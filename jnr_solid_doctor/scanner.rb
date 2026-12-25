@@ -95,10 +95,12 @@ module JNR
         end
         issues = Analyzer.new(entities).run
         row.counts = issues.group_by(&:type).map { |type, list| [type, list.size] }.to_h
+        # SketchUp calls these solid, but other software may not
+        doubtful = [:crossing, :buried, :corner].any? { |t| row.counts.key?(t) }
         row.status =
-          if row.suspect && !row.counts.key?(:crossing)
+          if row.suspect && !doubtful
             :fine
-          elsif instance.manifold? && !row.counts.key?(:crossing)
+          elsif instance.manifold? && !doubtful
             :solid
           else
             :bad

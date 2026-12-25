@@ -2,8 +2,11 @@ require 'sketchup.rb'
 
 module JNR
   module SolidDoctor
+    # Ruby on Windows can mislabel a path with accents in it, such as a user name.
+    DIR = __dir__.dup.force_encoding('UTF-8').freeze
+
     %w[vec issue_types analyzer repair scanner joiner safety cleaner highlight_tool session].each do |name|
-      require File.join(__dir__, name)
+      require File.join(DIR, name)
     end
 
     # start: :object, :model, :join or :clean
@@ -20,7 +23,7 @@ module JNR
 
     # For developers: type JNR::SolidDoctor.run_tests in the Ruby Console.
     def self.run_tests
-      require File.join(__dir__, 'tests')
+      require File.join(DIR, 'tests')
       Tests.run
     end
 
@@ -37,7 +40,7 @@ module JNR
       command.menu_text = title
       command.tooltip = title
       command.status_bar_text = tip
-      command.small_icon = command.large_icon = File.join(__dir__, icon)
+      command.small_icon = command.large_icon = File.join(DIR, icon)
       command
     end
 
