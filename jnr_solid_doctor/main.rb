@@ -5,7 +5,7 @@ module JNR
     # Ruby on Windows can mislabel a path with accents in it, such as a user name.
     DIR = __dir__.dup.force_encoding('UTF-8').freeze
 
-    %w[vec issue_types analyzer repair scanner joiner safety cleaner highlight_tool session updater].each do |name|
+    %w[vec issue_types analyzer repair scanner components joiner safety cleaner highlight_tool session updater].each do |name|
       require File.join(DIR, name)
     end
 

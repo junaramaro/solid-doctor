@@ -41,7 +41,7 @@ here with sample problems.
 
 ## Install
 
-1. Download `dist/jnr_solid_doctor_1.4.6.rbz`.
+1. Download `dist/jnr_solid_doctor_1.4.7.rbz`.
 2. In SketchUp, open **Extension Manager > Install Extension** and choose the file.
 3. Restart SketchUp and open **Extensions > Solid Doctor**.
 
@@ -61,7 +61,10 @@ Needs SketchUp 2017 or newer.
 - Undo asks first when the last change was not made by Solid Doctor.
 - Joining uses Union in SketchUp Pro and Outer Shell otherwise. Hollows are
   kept, but joining into a hollow needs Pro.
-- A joined object comes back as a new group, even if it was a component.
+- Components stay components. Joining the parts inside one keeps its name, and all its
+  copies stay linked. When you join several objects and one is a component, you are asked
+  what to name the result. If that name is still in use, it gets a number.
+- Joining only groups gives a new group.
 - The repair tools were stress tested in SketchUp Pro 2020 and SketchUp 2027. The code also
   passes on Ruby 2.2, which the oldest supported versions use.
 - A shape buried inside another, or parts that touch at one corner only, are pointed

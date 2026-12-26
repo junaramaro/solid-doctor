@@ -60,6 +60,7 @@ module JNR
         model = Sketchup.active_model
         results = []
         before = model.entities.to_a
+        definitions = model.definitions.to_a
         begin
           cases.each do |name, (shape, expected, volume)|
             results << check(name) { try_shape(model, shape, expected, volume) }
@@ -68,6 +69,8 @@ module JNR
           results << check('three spheres, deep overlap') { try_deep(model) }
           results << check('combine groups into one solid') { try_combine(model) }
           results << check('join separate objects') { try_several(model) }
+          results << check('a component stays a component') { try_component(model) }
+          results << check('join separate components') { try_components(model) }
           results << check('one shape wholly inside another') { try_buried(model) }
           results << check('join one that is inside out') { try_inside_out(model) }
           results << check('nested group') { try_nested(model) }
@@ -76,6 +79,7 @@ module JNR
           # erased rather than rolled back, which is easier on SketchUp
           added = model.entities.to_a - before
           act(model) { model.entities.erase_entities(added) } unless added.empty?
+          act(model) { Components.tidy(model, definitions) }
         end
         failed = results.count { |ok| !ok }
         puts "#{results.size - failed} passed, #{failed} failed (SketchUp #{Sketchup.version})"
@@ -212,6 +216,49 @@ module JNR
         joined = act(model) { Joiner.join_several(model, solids) }
         return 'the originals are still there' if solids.any?(&:valid?)
         joined?(joined) || ((joined.volume - 2532).abs > 0.01 ? "volume is #{joined.volume}, expected 2532" : nil)
+      end
+
+      def build_component(model, name, *shapes)
+        group = build(model, faces: shapes.flatten(1))
+        act(model) do
+          made = group.to_component
+          made.definition.name = name
+          made
+        end
+      end
+
+      def try_component(model)
+        one = build_component(model, 'SD test A', box_faces([0, 0, 0], [10, 10, 10]), box_faces([5, 5, 5], [15, 15, 15]))
+        name = one.definition.name
+        far = Geom::Transformation.new([100, 0, 0])
+        two = act(model) { model.entities.add_instance(one.definition, far) }
+        act(model) { two.name = 'copy' }
+        joined = act(model) { Joiner.join(model, one) }
+        return 'it became a group' if joined.definition.group?
+        return 'the copies are not linked any more' unless two.valid? && two.definition == joined.definition
+        return "the name is #{joined.definition.name}" unless joined.definition.name == name
+        return 'the copy lost its name' unless two.name == 'copy'
+        return 'the copy has moved' unless (two.bounds.min.x - 100).abs < 0.01
+        joined?(joined) || ((joined.volume - 1875).abs > 0.01 ? "volume is #{joined.volume}, expected 1875" : nil)
+      end
+
+      # B is used elsewhere as well, so the joined one may not take its name.
+      def try_components(model)
+        one = build_component(model, 'SD test B', box_faces([0, 0, 0], [10, 10, 10]))
+        two = build_component(model, 'SD test C', box_faces([5, 5, 5], [15, 15, 15]))
+        first = one.definition
+        names = [one, two].map { |i| i.definition.name }
+        away = act(model) { model.entities.add_instance(first, Geom::Transformation.new([200, 0, 0])) }
+        joined = act(model) { Joiner.join_several(model, [one, two], names[0]) }
+        return 'it became a group' if joined.definition.group?
+        return 'the other copy was changed' unless away.valid? && away.definition == first && first.name == names[0]
+        return 'two components have the same name' if joined.definition.name == names[0]
+        return "the volume is #{joined.volume}, expected 1875" if (joined.volume - 1875).abs > 0.01
+        three = build_component(model, 'SD test D', box_faces([-5, -5, -5], [2, 2, 2]))
+        name = three.definition.name
+        joined = act(model) { Joiner.join_several(model, [joined, three], name) }
+        return "the name is #{joined.definition.name}, not #{name}" unless joined.definition.name == name
+        joined?(joined) || ((joined.volume - 2210).abs > 0.01 ? "volume is #{joined.volume}, expected 2210" : nil)
       end
 
       # The second box is inside the first, and the third runs through both.

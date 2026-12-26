@@ -19,26 +19,43 @@ module JNR
       module_function
 
       # Replaces every copy of the object. Returns the one that replaces instance.
-      # The model root must be the open context.
+      # A component stays a component. The model root must be the open context.
       def join(model, instance)
         source = instance.definition
+        before = model.definitions.to_a
         result = build(model, pieces_of(source, Geom::Transformation.new, nil, Scanner.name_of(instance)))
-        swap(source, instance, result)
+        return swap(source, instance, result) if source.group?
+        name = source.name
+        result = Components.renew(model, source, result)
+        result.erase!
+        Components.tidy(model, before)
+        Components.christen(model, instance.definition, name, [source])
+        Joiner.log('join: done')
+        instance
       end
 
       # Joins separate objects that sit side by side in the same group or in the
-      # model itself. Other copies of them are not touched. Returns the new object.
-      def join_several(model, instances)
+      # model itself. Other copies of them are not touched. Returns the new object:
+      # a component if it is given a name, otherwise a group.
+      def join_several(model, instances, name = nil)
         locked = instances.find(&:locked?)
         raise Failed, "#{Scanner.name_of(locked)} is locked. Unlock it first" if locked
         pieces = instances.flat_map { |i| pieces_of(i.definition, i.transformation, i.material, Scanner.name_of(i)) }
+        before = model.definitions.to_a
         result = build(model, pieces)
         first = instances.first
-        new = first.parent.entities.add_instance(result.definition, result.transformation)
+        if name
+          first = Components.namesake(instances, name)
+          result, place = Components.make(model, result, Components.axes(first.transformation))
+        end
+        new = first.parent.entities.add_instance(result.definition, name ? place : result.transformation)
         dress(new, first)
         new.material = nil # already put on the faces
+        used = instances.map(&:definition).uniq
         instances.each { |i| i.erase! if i.valid? }
         result.erase!
+        Components.tidy(model, before)
+        Components.christen(model, new.definition, name, used) if name
         Joiner.log('join: done')
         new
       end

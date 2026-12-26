@@ -7,7 +7,7 @@ module JNR
     # Right after an update SketchUp runs this file again while the old version is
     # still at work, so what is there already must stay until the restart.
     unless const_defined?(:VERSION, false)
-      VERSION = '1.4.6'.freeze
+      VERSION = '1.4.7'.freeze
       AUTHOR = 'JNR'.freeze
       WEBSITE = 'https://github.com/junaramaro/solid-doctor'.freeze
       MIN_SKETCHUP = 2017

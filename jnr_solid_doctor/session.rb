@@ -767,18 +767,24 @@ module JNR
       def join_several(model, picked)
         faces = picked.map { |i| face_count(i.definition.entities) }.reduce(0, :+)
         raise Joiner::Failed, 'you chose not to join them now' unless patient?(faces, JOIN_LIMIT, 'Joining')
+        names = Components.names(picked)
+        unless names.empty?
+          name = Components.ask_name(names)
+          raise Joiner::Failed, 'you cancelled the joining' unless name
+        end
         outer = (model.active_path || []).to_a
         close_groups(model)
         clear_highlights
         model.selection.clear
         joined = nil
         Safety.protect(model, 'Join') do
-          operation('Solid Doctor: Join') { joined = Joiner.join_several(model, picked) }
+          operation('Solid Doctor: Join') { joined = Joiner.join_several(model, picked, name) }
         end
         @several = 0
         target(outer + [joined])
         model.selection.add(joined) if outer.empty?
-        @message = "Joined #{picked.size} objects into one solid. Ctrl+Z undoes it."
+        @message = "Joined #{picked.size} objects into one solid" \
+                   "#{", the component \"#{joined.definition.name}\"" if name}. Ctrl+Z undoes it."
         refresh
       rescue Joiner::Failed => e
         picked.each { |i| model.selection.add(i) if i.valid? } unless model.active_path || !outer.to_a.empty?
