@@ -17,6 +17,8 @@ model, and repairs it.
   solids and press the button.
 - **Check Whole Model** finds every object that needs repair.
 - **Clean Model** removes leftover lines and faces.
+- **Update from File...** installs a newer `.rbz` that you downloaded. It checks that the
+  file is a complete Solid Doctor package before anything is changed.
 - **About Solid Doctor** shows the version and author. They are also at the bottom
   of the panel.
 
@@ -39,9 +41,12 @@ here with sample problems.
 
 ## Install
 
-1. Download `dist/jnr_solid_doctor_1.4.5.rbz`.
+1. Download `dist/jnr_solid_doctor_1.4.6.rbz`.
 2. In SketchUp, open **Extension Manager > Install Extension** and choose the file.
 3. Restart SketchUp and open **Extensions > Solid Doctor**.
+
+From version 1.4.6 on, you can update with **Extensions > Solid Doctor > Update from
+File...** and a restart.
 
 The extension is not signed. If it does not load, change the loading policy with
 the gear icon in Extension Manager. Install it separately in each SketchUp version.
@@ -57,7 +62,7 @@ Needs SketchUp 2017 or newer.
 - Joining uses Union in SketchUp Pro and Outer Shell otherwise. Hollows are
   kept, but joining into a hollow needs Pro.
 - A joined object comes back as a new group, even if it was a component.
-- Version 1.4.5 is stress tested in SketchUp Pro 2020 and SketchUp 2027. Its code also
+- The repair tools were stress tested in SketchUp Pro 2020 and SketchUp 2027. The code also
   passes on Ruby 2.2, which the oldest supported versions use.
 - A shape buried inside another, or parts that touch at one corner only, are pointed
   out but never changed without asking.

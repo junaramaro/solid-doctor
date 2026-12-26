@@ -5,19 +5,29 @@ module JNR
     # Ruby on Windows can mislabel a path with accents in it, such as a user name.
     DIR = __dir__.dup.force_encoding('UTF-8').freeze
 
-    %w[vec issue_types analyzer repair scanner joiner safety cleaner highlight_tool session].each do |name|
+    %w[vec issue_types analyzer repair scanner joiner safety cleaner highlight_tool session updater].each do |name|
       require File.join(DIR, name)
     end
 
     # start: :object, :model, :join or :clean
     def self.open(start = :object)
       return unless Sketchup.active_model
+      if Updater.waiting
+        # the files on disk are newer than what is running, and the two do not mix
+        UI.messagebox("Solid Doctor #{Updater.waiting} is installed.\n\nRestart SketchUp to start using it.")
+        return
+      end
       @session ||= Session.new
       @session.show(start)
     end
 
+    def self.close
+      @session.hide if @session
+    end
+
     def self.about
-      UI.messagebox("Solid Doctor\n\nVersion: #{VERSION}\nAuthor: #{AUTHOR}\nWebsite: #{WEBSITE}\n\n" \
+      waiting = Updater.waiting ? " (#{Updater.waiting} after a restart)" : ''
+      UI.messagebox("Solid Doctor\n\nVersion: #{VERSION}#{waiting}\nAuthor: #{AUTHOR}\nWebsite: #{WEBSITE}\n\n" \
                     "Running in SketchUp #{Sketchup.version}")
     end
 
@@ -62,6 +72,7 @@ module JNR
         toolbar.add_item(c)
       end
       menu.add_separator
+      menu.add_item('Update from File...') { Updater.run }
       menu.add_item('About Solid Doctor') { SolidDoctor.about }
       toolbar.restore
 

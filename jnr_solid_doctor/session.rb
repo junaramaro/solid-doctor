@@ -54,6 +54,11 @@ module JNR
         UI.messagebox(crashed) if crashed
       end
 
+      # Closes the panel. Its own close handler clears the highlights.
+      def hide
+        @dialog.close if @dialog && @dialog.visible?
+      end
+
       # Called by ChangeWatcher.
       def model_changed(kind)
         return if @operating
